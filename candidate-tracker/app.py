@@ -685,38 +685,42 @@ st.markdown(
 
 save_prompt = st.container()
 
+fresh_source = False
 if upload is not None:
     raw, workbook_name = upload.getvalue(), upload.name
     st.session_state.loaded = None
-    if PERSIST_WORKBOOK and is_readable(raw):
-        saved_info = st.session_state.get("saved_info")
-        upload_sha = hashlib.sha1(raw).hexdigest()
-        if saved_info is None or not SAVED_WORKBOOK.exists():
-            if st.session_state.get("declined_sha") != upload_sha:
-                save_workbook(raw, workbook_name)
-                st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard. It will load automatically next time."
-        elif saved_info.get("sha1") != upload_sha and st.session_state.get("declined_sha") != upload_sha:
-            with save_prompt:
-                with st.container(border=True):
-                    st.warning(
-                        f"**{html.escape(workbook_name)}** is different from the saved dashboard "
-                        f"(**{html.escape(saved_info['name'])}**, saved {saved_info['saved_at']}). "
-                        "Save this one instead? Your decisions and employee numbers are kept either way."
-                    )
-                    yes, no, _ = st.columns([2, 2, 5])
-                    if yes.button("Save as the dashboard", type="primary", width="stretch"):
-                        save_workbook(raw, workbook_name)
-                        st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard."
-                        st.rerun()
-                    if no.button("Just view it", width="stretch", help="Keep the saved dashboard. This file is only used until you reload."):
-                        st.session_state.declined_sha = upload_sha
-                        st.rerun()
+    fresh_source = True
 elif st.session_state.loaded:
     raw, workbook_name = st.session_state.loaded["bytes"], st.session_state.loaded["name"]
+    fresh_source = st.session_state.loaded.get("origin") != "saved"
 else:
     folder_picker()
     st.caption("Or upload a workbook from the sidebar.")
     st.stop()
+
+if PERSIST_WORKBOOK and fresh_source and is_readable(raw):
+    saved_info = st.session_state.get("saved_info")
+    upload_sha = hashlib.sha1(raw).hexdigest()
+    if saved_info is None or not SAVED_WORKBOOK.exists():
+        if st.session_state.get("declined_sha") != upload_sha:
+            save_workbook(raw, workbook_name)
+            st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard. It will load automatically next time."
+    elif saved_info.get("sha1") != upload_sha and st.session_state.get("declined_sha") != upload_sha:
+        with save_prompt:
+            with st.container(border=True):
+                st.warning(
+                    f"**{html.escape(workbook_name)}** is different from the saved dashboard "
+                    f"(**{html.escape(saved_info['name'])}**, saved {saved_info['saved_at']}). "
+                    "Save this one instead? Your decisions and employee numbers are kept either way."
+                )
+                yes, no, _ = st.columns([2, 2, 5])
+                if yes.button("Save as the dashboard", type="primary", width="stretch"):
+                    save_workbook(raw, workbook_name)
+                    st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard."
+                    st.rerun()
+                if no.button("Just view it", width="stretch", help="Keep the saved dashboard. This file is only used until you reload."):
+                    st.session_state.declined_sha = upload_sha
+                    st.rerun()
 
 digest = hashlib.sha1(raw).hexdigest() + str(include_examples)
 if st.session_state.get("digest") != digest:

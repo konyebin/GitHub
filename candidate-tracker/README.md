@@ -71,6 +71,10 @@ uploaded workbook, decisions, audit log and exports there. The saved workbook lo
 upload is saved automatically. Later uploads that differ from the saved file ask whether to replace it. Without
 `TRACKER_STORE_DIR` the app behaves as before.
 
+To keep a library of workbooks on the volume, copy them into `/data/workbooks` (for example
+`oc cp my.xlsx <pod>:/data/workbooks/`). The folder list on the landing screen and under "Choose another workbook"
+shows them, and opening a different one asks whether to make it the saved dashboard.
+
 Candidate data stays on your machine. `tracker_state.json` and `*_tracked.xlsx` are git-ignored.
 `samples/FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx` contains fictional names only (`python tests/make_demo.py` regenerates it).
 

@@ -45,6 +45,7 @@ spec:
           args:
             - |
               set -euo pipefail
+              mkdir -p /data/workbooks
               cd /work
               python - <<'PY'
               import io, os, tarfile, urllib.request
@@ -63,7 +64,7 @@ spec:
             - name: REPO_TARBALL_URL
               value: https://codeload.github.com/konyebin/GitHub/tar.gz/refs/heads/cursor/candidate-tracker-cloud-076c
             - name: TRACKER_DATA_DIR
-              value: /work/workbooks
+              value: /data/workbooks
             - name: HOME
               value: /work/home
             - name: TRACKER_STORE_DIR
