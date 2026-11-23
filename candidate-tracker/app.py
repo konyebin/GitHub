@@ -498,11 +498,16 @@ def tab_insights(df: pd.DataFrame) -> None:
     st.markdown("**Score vs decision**")
     order = [HIRE, STANDBY, NO_HIRE, UNASSIGNED]
     strip = go.Figure()
-    jitter = pd.Series(range(len(df)), index=df.index).map(lambda i: ((i * 37) % 11 - 5) / 22)
+    jitter = pd.Series(range(len(df)), index=df.index).map(lambda i: ((i * 37) % 11 - 5) / 22).astype(float)
+    row_of = {s_: float(i) for i, s_ in enumerate(order)}
+
+    def strip_y(frame: pd.DataFrame) -> pd.Series:
+        return frame["Status"].map(row_of).astype(float) + jitter.loc[frame.index]
+
     for status in order:
         subset = df[(df["Status"] == status) & (df["Flag"] == "")]
         strip.add_trace(go.Scatter(
-            x=subset["Overall %"] * 100, y=subset["Status"].map({s_: i for i, s_ in enumerate(order)}) + jitter[subset.index],
+            x=subset["Overall %"] * 100, y=strip_y(subset),
             mode="markers", name=status, text=subset["Candidate"],
             marker=dict(color=UI_COLORS[status], size=11, line=dict(color="#0A1220", width=1)),
             hovertemplate="%{text}<br>%{x:.1f}%<extra>" + status + "</extra>",
@@ -510,7 +515,7 @@ def tab_insights(df: pd.DataFrame) -> None:
     odd = df[df["Flag"] != ""]
     if len(odd):
         strip.add_trace(go.Scatter(
-            x=odd["Overall %"] * 100, y=odd["Status"].map({s_: i for i, s_ in enumerate(order)}) + jitter[odd.index],
+            x=odd["Overall %"] * 100, y=strip_y(odd),
             mode="markers", name="Needs review", text=odd["Candidate"] + ": " + odd["Flag"],
             marker=dict(color=[UI_COLORS[x] for x in odd["Status"]], size=14, symbol="diamond",
                         line=dict(color=ALERT_COLOR, width=3)),
