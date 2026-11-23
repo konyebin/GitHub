@@ -38,7 +38,12 @@ from tracker_core import (
 
 APP_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = Path.home() / "Library" / "CloudStorage" / "OneDrive-Cisco" / "CSAP LEarning"
-STATE_FILE = APP_DIR / "tracker_state.json"
+STORE_ENV = os.environ.get("TRACKER_STORE_DIR", "").strip()
+PERSIST_WORKBOOK = bool(STORE_ENV)
+STORE_DIR = Path(STORE_ENV) if STORE_ENV else APP_DIR
+STORE_DIR.mkdir(parents=True, exist_ok=True)
+STATE_FILE = STORE_DIR / "tracker_state.json"
+SAVED_WORKBOOK = STORE_DIR / "saved_workbook.xlsx"
 SECTION_LABELS = list(SECTIONS.values())
 
 st.set_page_config(page_title="ASE Candidate Tracker", layout="wide", page_icon=":bar_chart:")
@@ -133,6 +138,7 @@ def persist() -> None:
         "data_dir": st.session_state.get("data_dir", ""),
         "hire_th": st.session_state.get("hire_th", DEFAULT_HIRE_THRESHOLD),
         "standby_th": st.session_state.get("standby_th", DEFAULT_STANDBY_THRESHOLD),
+        "workbook": st.session_state.get("saved_info"),
     }
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2))
@@ -150,10 +156,47 @@ def init_state() -> None:
         os.environ.get("TRACKER_DATA_DIR") or saved.get("data_dir") or str(DEFAULT_DATA_DIR)
     )
     st.session_state.loaded = None
+    st.session_state.saved_info = None
+    if PERSIST_WORKBOOK and saved.get("workbook") and SAVED_WORKBOOK.exists():
+        info = saved["workbook"]
+        try:
+            st.session_state.loaded = {"name": info["name"], "bytes": SAVED_WORKBOOK.read_bytes(), "origin": "saved"}
+            st.session_state.saved_info = info
+        except (OSError, KeyError):
+            st.session_state.loaded = None
     st.session_state.hire_th = saved.get("hire_th", DEFAULT_HIRE_THRESHOLD)
     st.session_state.standby_th = saved.get("standby_th", DEFAULT_STANDBY_THRESHOLD)
     st.session_state.rev = 0
     st.session_state.search = ""
+
+
+@st.cache_data(show_spinner=False)
+def is_readable(raw: bytes) -> bool:
+    try:
+        parse_workbook(raw)
+    except Exception:
+        return False
+    return True
+
+
+def forget_saved_workbook() -> None:
+    SAVED_WORKBOOK.unlink(missing_ok=True)
+    st.session_state.saved_info = None
+    st.session_state.loaded = None
+    st.session_state.digest = None
+    persist()
+
+
+def save_workbook(raw: bytes, name: str) -> None:
+    tmp = SAVED_WORKBOOK.with_suffix(".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, SAVED_WORKBOOK)
+    st.session_state.saved_info = {
+        "name": name,
+        "sha1": hashlib.sha1(raw).hexdigest(),
+        "saved_at": now_text(),
+    }
+    persist()
 
 
 def decision(name: str) -> dict[str, str]:
@@ -640,9 +683,34 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+save_prompt = st.container()
+
 if upload is not None:
     raw, workbook_name = upload.getvalue(), upload.name
     st.session_state.loaded = None
+    if PERSIST_WORKBOOK and is_readable(raw):
+        saved_info = st.session_state.get("saved_info")
+        upload_sha = hashlib.sha1(raw).hexdigest()
+        if saved_info is None or not SAVED_WORKBOOK.exists():
+            if st.session_state.get("declined_sha") != upload_sha:
+                save_workbook(raw, workbook_name)
+                st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard. It will load automatically next time."
+        elif saved_info.get("sha1") != upload_sha and st.session_state.get("declined_sha") != upload_sha:
+            with save_prompt:
+                with st.container(border=True):
+                    st.warning(
+                        f"**{html.escape(workbook_name)}** is different from the saved dashboard "
+                        f"(**{html.escape(saved_info['name'])}**, saved {saved_info['saved_at']}). "
+                        "Save this one instead? Your decisions and employee numbers are kept either way."
+                    )
+                    yes, no, _ = st.columns([2, 2, 5])
+                    if yes.button("Save as the dashboard", type="primary", width="stretch"):
+                        save_workbook(raw, workbook_name)
+                        st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard."
+                        st.rerun()
+                    if no.button("Just view it", width="stretch", help="Keep the saved dashboard. This file is only used until you reload."):
+                        st.session_state.declined_sha = upload_sha
+                        st.rerun()
 elif st.session_state.loaded:
     raw, workbook_name = st.session_state.loaded["bytes"], st.session_state.loaded["name"]
 else:
@@ -656,6 +724,11 @@ if st.session_state.get("digest") != digest:
         parsed = parse_workbook(raw, include_examples=include_examples)
     except Exception as exc:  # surface parse problems to the user
         st.error(f"Could not read that workbook: {exc}")
+        if PERSIST_WORKBOOK and upload is None and st.session_state.get("saved_info"):
+            st.caption("This is the saved dashboard workbook. You can forget it and upload a different one.")
+            if st.button("Forget the saved workbook"):
+                forget_saved_workbook()
+                st.rerun()
         st.stop()
     st.session_state.base = parsed.df
     st.session_state.source_status = (
@@ -683,7 +756,7 @@ df = merged_frame(base)
 suffix = "_tracked"
 stem = Path(workbook_name).stem
 stem = stem[: -len(suffix)] if stem.endswith(suffix) else stem
-output_path = APP_DIR / f"{stem}{suffix}.xlsx"
+output_path = STORE_DIR / f"{stem}{suffix}.xlsx"
 
 with st.sidebar:
     st.markdown("### Actions")
@@ -702,7 +775,7 @@ with st.sidebar:
     workbook_bytes = build_workbook(df, st.session_state.audit, st.session_state.hire_th, st.session_state.standby_th)
     if st.button("Save to Excel", type="primary", width="stretch"):
         output_path.write_bytes(workbook_bytes)
-        st.session_state.saved_msg = f"Saved {output_path.name} next to app.py at {now_text()}"
+        st.session_state.saved_msg = f"Saved {output_path.name} to {STORE_DIR} at {now_text()}"
     if st.session_state.get("saved_msg"):
         st.success(st.session_state.saved_msg)
     st.download_button(
@@ -714,6 +787,13 @@ with st.sidebar:
     )
     if st.session_state.skipped and not include_examples:
         st.caption(f"{st.session_state.skipped} example row(s) hidden.")
+    if PERSIST_WORKBOOK and st.session_state.get("saved_info"):
+        info = st.session_state.saved_info
+        st.caption(f"Saved dashboard: {info['name']} ({info['saved_at']}). It loads automatically on every visit.")
+        if st.button("Forget the saved workbook", width="stretch"):
+            forget_saved_workbook()
+            st.session_state.declined_sha = hashlib.sha1(raw).hexdigest() if upload is not None else None
+            st.rerun()
     with st.expander("Reset all decisions"):
         st.caption("Clears your changes (statuses go back to what the workbook says), employee numbers, notes and the audit log.")
         if st.button("Reset everything", width="stretch"):

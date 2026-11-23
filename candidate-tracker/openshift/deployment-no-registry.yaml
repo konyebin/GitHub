@@ -2,8 +2,24 @@
 # A stock Red Hat Python image starts, downloads this repo branch from GitHub, installs requirements.txt into a
 # temporary virtualenv, and launches Streamlit. No image build or registry push is needed.
 #
+# Saved dashboard data (workbook, decisions, audit log, exports) lives on the candidate-tracker-data volume at /data,
+# so it survives restarts. If the cluster has no default StorageClass, add `storageClassName: <name>` to the claim.
+#
 # Before applying: set the Route host below to a name under cloudapps.cisco.com (or cisco.com).
 # Apply with: console "+" (top right) > Import YAML, or `oc apply -f deployment-no-registry.yaml`.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: candidate-tracker-data
+  labels:
+    app: candidate-tracker-app
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -50,6 +66,8 @@ spec:
               value: /work/workbooks
             - name: HOME
               value: /work/home
+            - name: TRACKER_STORE_DIR
+              value: /data
             # Uncomment and fill in if the cluster needs a proxy or an internal PyPI mirror:
             # - name: HTTPS_PROXY
             #   value: http://proxy.example.com:80
@@ -86,9 +104,14 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /work
+            - name: data
+              mountPath: /data
       volumes:
         - name: work
           emptyDir: {}
+        - name: data
+          persistentVolumeClaim:
+            claimName: candidate-tracker-data
 ---
 apiVersion: v1
 kind: Service

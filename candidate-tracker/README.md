@@ -64,6 +64,13 @@ note to the candidate marks the flag as "(note added)". Rows named `Example ...`
 
 ## Privacy
 
+### Saved dashboard (cloud)
+
+Set `TRACKER_STORE_DIR` (the OpenShift manifest sets it to `/data`, a persistent volume) and the app keeps the
+uploaded workbook, decisions, audit log and exports there. The saved workbook loads on every visit. The first
+upload is saved automatically. Later uploads that differ from the saved file ask whether to replace it. Without
+`TRACKER_STORE_DIR` the app behaves as before.
+
 Candidate data stays on your machine. `tracker_state.json` and `*_tracked.xlsx` are git-ignored.
 `samples/FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx` contains fictional names only (`python tests/make_demo.py` regenerates it).
 
