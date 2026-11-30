@@ -71,6 +71,18 @@ Excel report, `tracker_state.json` (decisions, employee numbers, notes, audit lo
 workbook, plus a `manifest.json`. Upload that zip in the same uploader and click **Restore archive** to bring the
 dashboard back exactly as it was. **Save to Excel** also writes `<name>_tracked.json` next to the `.xlsx`.
 
+### Version history and access log (cloud)
+
+With `TRACKER_STORE_DIR` set, every change (a status move, employee number, note, score-band change or workbook
+replacement) is saved as a version under `history/`, with who made it, when, and a one-line description. The
+Insights & Log tab lists the versions and can restore any of them; a restore is itself recorded as a new version.
+The audit log is never rewound. Up to 500 versions are kept.
+
+Each visit is appended to `access_log.jsonl` (time, user, forwarded IP) and summarised on the same tab. The user comes
+from a request header added by the sign-in layer (`x-forwarded-email`, `x-forwarded-user` and similar are tried
+automatically). If the SSO layer uses a different header, set `TRACKER_USER_HEADER` to its name. Until a header is
+found, visits are recorded as "unknown" and the tab lists the header names it received so the right one can be found.
+
 ### Saved dashboard (cloud)
 
 Set `TRACKER_STORE_DIR` (the OpenShift manifest sets it to `/data`, a persistent volume) and the app keeps the

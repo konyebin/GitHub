@@ -67,6 +67,9 @@ spec:
               value: /data/workbooks
             - name: HOME
               value: /work/home
+            # Set to the request header your SSO layer uses for the signed-in user, if it is not auto-detected:
+            # - name: TRACKER_USER_HEADER
+            #   value: x-forwarded-email
             - name: TRACKER_STORE_DIR
               value: /data
             # Uncomment and fill in if the cluster needs a proxy or an internal PyPI mirror:

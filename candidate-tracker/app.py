@@ -19,6 +19,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import history
 from tracker_core import (
     ALL_STATUSES,
     CISCO_BLUE,
@@ -144,10 +145,57 @@ def state_payload() -> dict[str, Any]:
     }
 
 
-def persist() -> None:
+IDENTITY_HEADERS = [
+    "x-forwarded-email",
+    "x-forwarded-user",
+    "x-forwarded-preferred-username",
+    "x-auth-request-email",
+    "x-auth-request-user",
+    "x-auth-request-preferred-username",
+    "x-remote-user",
+    "remote-user",
+    "x-user",
+    "x-email",
+    "x-ms-client-principal-name",
+    "oidc_claim_email",
+]
+
+
+def request_headers() -> dict[str, str]:
+    try:
+        return {k.lower(): v for k, v in st.context.headers.items()}
+    except Exception:  # headers are unavailable outside a browser session
+        return {}
+
+
+def identity_header_in_use() -> str:
+    headers = request_headers()
+    custom = os.environ.get("TRACKER_USER_HEADER", "").strip().lower()
+    for name in ([custom] if custom else []) + IDENTITY_HEADERS:
+        if headers.get(name, "").strip():
+            return name
+    return ""
+
+
+def current_user() -> str:
+    name = identity_header_in_use()
+    return request_headers().get(name, "").strip() if name else ""
+
+
+def persist(reason: str = "") -> None:
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state_payload(), indent=2))
     os.replace(tmp, STATE_FILE)
+    if PERSIST_WORKBOOK:
+        info = st.session_state.get("saved_info")
+        try:
+            raw = SAVED_WORKBOOK.read_bytes() if info and SAVED_WORKBOOK.exists() else None
+            history.write_snapshot(
+                STORE_DIR, state_payload(), info, raw,
+                by=current_user() or st.session_state.get("reviewer", ""), reason=reason,
+            )
+        except OSError:
+            pass
 
 
 ARCHIVE_FORMAT = "ase-tracker-archive/1"
@@ -220,7 +268,13 @@ def init_state() -> None:
     saved = load_state_file()
     st.session_state.decisions = saved.get("decisions", {})
     st.session_state.audit = saved.get("audit", [])
-    st.session_state.reviewer = saved.get("reviewer", "")
+    st.session_state.reviewer = current_user() or saved.get("reviewer", "")
+    if PERSIST_WORKBOOK:
+        try:
+            forwarded = request_headers().get("x-forwarded-for", "")
+            history.log_access(STORE_DIR, current_user(), forwarded.split(",")[0].strip())
+        except OSError:
+            pass
     st.session_state.data_dir = (
         os.environ.get("TRACKER_DATA_DIR") or saved.get("data_dir") or str(DEFAULT_DATA_DIR)
     )
@@ -256,7 +310,7 @@ def forget_saved_workbook() -> None:
     persist()
 
 
-def save_workbook(raw: bytes, name: str) -> None:
+def save_workbook(raw: bytes, name: str, persist_now: bool = True) -> None:
     tmp = SAVED_WORKBOOK.with_suffix(".tmp")
     tmp.write_bytes(raw)
     os.replace(tmp, SAVED_WORKBOOK)
@@ -265,7 +319,41 @@ def save_workbook(raw: bytes, name: str) -> None:
         "sha1": hashlib.sha1(raw).hexdigest(),
         "saved_at": now_text(),
     }
-    persist()
+    if persist_now:
+        persist()
+
+
+def restore_version(snapshot_id: str) -> None:
+    """Button callback: put decisions, score bands and workbook back to an earlier version."""
+    snap = history.load_snapshot(STORE_DIR, snapshot_id)
+    if not snap:
+        st.session_state.history_msg = "That version could not be read."
+        return
+    state = snap["state"]
+    st.session_state.decisions = state.get("decisions", {})
+    st.session_state.hire_th = state.get("hire_th", DEFAULT_HIRE_THRESHOLD)
+    st.session_state.standby_th = state.get("standby_th", DEFAULT_STANDBY_THRESHOLD)
+    wb = snap.get("workbook")
+    current = st.session_state.get("saved_info") or {}
+    if wb and wb.get("sha1") != current.get("sha1"):
+        data = history.workbook_for(STORE_DIR, wb["sha1"])
+        if data:
+            save_workbook(data, wb["name"], persist_now=False)
+            st.session_state.loaded = {"name": wb["name"], "bytes": data, "origin": "saved"}
+            st.session_state.digest = None
+    st.session_state.audit.append(
+        {
+            "when": now_text(),
+            "by": current_user() or st.session_state.get("reviewer") or "-",
+            "candidate": "(all)",
+            "field": "Restored version",
+            "old": "-",
+            "new": snap["when"],
+        }
+    )
+    st.session_state.rev += 1
+    persist(reason=f"Restored the version from {snap['when']}")
+    st.session_state.history_msg = f"Restored the version from {snap['when']}."
 
 
 def decision(name: str) -> dict[str, str]:
@@ -291,7 +379,7 @@ def set_field(name: str, field: str, value: str, label: str, commit: bool = True
     st.session_state.audit.append(
         {
             "when": now_text(),
-            "by": st.session_state.reviewer or "-",
+            "by": current_user() or st.session_state.reviewer or "-",
             "candidate": name,
             "field": label,
             "old": old or "-",
@@ -653,6 +741,57 @@ def tab_insights(df: pd.DataFrame) -> None:
         st.caption("Changes you make will be listed here with a timestamp and your reviewer name.")
     else:
         st.dataframe(audit, hide_index=True, width="stretch")
+
+    if PERSIST_WORKBOOK:
+        history_section()
+        access_section()
+
+
+def history_section() -> None:
+    st.markdown("**Version history**")
+    snaps = history.list_snapshots(STORE_DIR, limit=100)
+    if not snaps:
+        st.caption("Every change creates a version here, with who made it. Nothing has been recorded yet.")
+        return
+    st.caption(
+        f"Showing the latest {len(snaps)} version(s). Restoring one puts decisions, employee numbers, notes, score bands "
+        "and the workbook back as they were. It is recorded as a new version, so nothing is lost."
+    )
+    table = pd.DataFrame(
+        [
+            {"When": snap["when"], "By": snap["by"], "Change": snap["reason"], "Workbook": (snap.get("workbook") or {}).get("name", "")}
+            for snap in snaps
+        ]
+    )
+    st.dataframe(table, hide_index=True, width="stretch")
+    labels = {snap["id"]: f"{snap['when']} - {snap['by']} - {snap['reason']}" for snap in snaps}
+    pick = st.selectbox("Version", list(labels), format_func=labels.get, label_visibility="collapsed")
+    st.button("Restore this version", on_click=restore_version, args=(pick,))
+    if st.session_state.get("history_msg"):
+        st.success(st.session_state.history_msg)
+
+
+def access_section() -> None:
+    st.markdown("**Who has opened the dashboard**")
+    entries = history.read_access_log(STORE_DIR, limit=300)
+    header = identity_header_in_use()
+    if header:
+        st.caption(f"Identifying people from the `{header}` header sent by the sign-in layer.")
+    else:
+        seen = sorted(k for k in request_headers() if k not in {"cookie", "authorization"})
+        st.warning(
+            "No user identity header was found on this request, so visits are recorded as 'unknown'. "
+            "Ask the CAE team which header carries the signed-in user, then set TRACKER_USER_HEADER to that name. "
+            "Headers received: " + (", ".join(seen) or "none")
+        )
+    if not entries:
+        st.caption("No visits recorded yet.")
+        return
+    frame = pd.DataFrame(entries, columns=["when", "user", "ip"])
+    people = frame["user"].value_counts().rename_axis("user").reset_index(name="visits")
+    left, right = st.columns([2, 3])
+    left.dataframe(people, hide_index=True, width="stretch")
+    right.dataframe(frame, hide_index=True, width="stretch")
 
 
 def review_table(frame: pd.DataFrame) -> None:
