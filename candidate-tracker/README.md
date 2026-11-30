@@ -64,6 +64,13 @@ note to the candidate marks the flag as "(note added)". Rows named `Example ...`
 
 ## Privacy
 
+### Archive and restore
+
+**Download archive (.zip)** in the sidebar bundles three things so they always travel together: the colour-coded
+Excel report, `tracker_state.json` (decisions, employee numbers, notes, audit log, score bands) and the source
+workbook, plus a `manifest.json`. Upload that zip in the same uploader and click **Restore archive** to bring the
+dashboard back exactly as it was. **Save to Excel** also writes `<name>_tracked.json` next to the `.xlsx`.
+
 ### Saved dashboard (cloud)
 
 Set `TRACKER_STORE_DIR` (the OpenShift manifest sets it to `/data`, a persistent volume) and the app keeps the

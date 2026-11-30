@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import html
+import io
 import json
 import os
+import zipfile
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -130,8 +132,8 @@ def load_state_file() -> dict[str, Any]:
     return {}
 
 
-def persist() -> None:
-    payload = {
+def state_payload() -> dict[str, Any]:
+    return {
         "decisions": st.session_state.decisions,
         "audit": st.session_state.audit,
         "reviewer": st.session_state.get("reviewer", ""),
@@ -140,9 +142,76 @@ def persist() -> None:
         "standby_th": st.session_state.get("standby_th", DEFAULT_STANDBY_THRESHOLD),
         "workbook": st.session_state.get("saved_info"),
     }
+
+
+def persist() -> None:
     tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2))
+    tmp.write_text(json.dumps(state_payload(), indent=2))
     os.replace(tmp, STATE_FILE)
+
+
+ARCHIVE_FORMAT = "ase-tracker-archive/1"
+
+
+def build_archive(tracked_xlsx: bytes, tracked_name: str, source_raw: bytes, source_name: str) -> bytes:
+    """Bundle the colour-coded report, the tracker state and the source workbook into one zip."""
+    state = state_payload()
+    state.pop("data_dir", None)
+    state.pop("workbook", None)
+    manifest = {
+        "format": ARCHIVE_FORMAT,
+        "created": now_text(),
+        "source_workbook": source_name,
+        "source_sha1": hashlib.sha1(source_raw).hexdigest(),
+        "tracked_report": tracked_name,
+        "candidates_with_decisions": len(state["decisions"]),
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", json.dumps(manifest, indent=2))
+        archive.writestr("tracker_state.json", json.dumps(state, indent=2))
+        archive.writestr(f"source/{source_name}", source_raw)
+        archive.writestr(tracked_name, tracked_xlsx)
+    return buffer.getvalue()
+
+
+def read_archive(data: bytes) -> dict[str, Any]:
+    """Return state, source workbook bytes/name and manifest from an archive, or raise ValueError."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = archive.namelist()
+            if "manifest.json" not in names or "tracker_state.json" not in names:
+                raise ValueError("This zip is not a tracker archive (manifest.json or tracker_state.json is missing).")
+            manifest = json.loads(archive.read("manifest.json"))
+            if manifest.get("format") != ARCHIVE_FORMAT:
+                raise ValueError("This archive was made by an incompatible version of the tracker.")
+            state = json.loads(archive.read("tracker_state.json"))
+            source_name = manifest["source_workbook"]
+            source_entry = f"source/{source_name}"
+            if source_entry not in names:
+                raise ValueError("The archive does not contain its source workbook.")
+            return {"manifest": manifest, "state": state, "source": archive.read(source_entry), "source_name": source_name}
+    except (zipfile.BadZipFile, json.JSONDecodeError, KeyError) as exc:
+        raise ValueError(f"Could not read that archive: {exc}") from exc
+
+
+def restore_archive(archive: dict[str, Any], zip_sha: str) -> None:
+    """Runs as a button callback so the sidebar widget keys can still be assigned."""
+    state = archive["state"]
+    st.session_state.decisions = state.get("decisions", {})
+    st.session_state.audit = state.get("audit", [])
+    st.session_state.reviewer = state.get("reviewer", st.session_state.get("reviewer", ""))
+    st.session_state.hire_th = state.get("hire_th", DEFAULT_HIRE_THRESHOLD)
+    st.session_state.standby_th = state.get("standby_th", DEFAULT_STANDBY_THRESHOLD)
+    st.session_state.loaded = {"name": archive["source_name"], "bytes": archive["source"], "origin": "archive"}
+    st.session_state.digest = None
+    st.session_state.rev += 1
+    st.session_state.restored_sha = zip_sha
+    st.session_state.saved_msg = f"Restored the archive made {archive['manifest']['created']}."
+    if PERSIST_WORKBOOK:
+        save_workbook(archive["source"], archive["source_name"])
+    else:
+        persist()
 
 
 def init_state() -> None:
@@ -663,7 +732,9 @@ init_state()
 
 with st.sidebar:
     st.markdown("### Workbook")
-    upload = st.file_uploader("Upload the ASE scores workbook", type=["xlsx"], label_visibility="collapsed")
+    upload = st.file_uploader(
+        "Upload the ASE scores workbook, or a tracker archive (.zip) to restore", type=["xlsx", "zip"], label_visibility="collapsed"
+    )
     include_examples = st.toggle("Include 'Example' rows", value=False)
     st.text_input("Reviewer name", key="reviewer", on_change=persist, help="Stamped on every change in the audit log.")
     st.markdown("### Score bands")
@@ -684,6 +755,29 @@ st.markdown(
 )
 
 save_prompt = st.container()
+
+if upload is not None and upload.name.lower().endswith(".zip"):
+    zip_bytes = upload.getvalue()
+    zip_sha = hashlib.sha1(zip_bytes).hexdigest()
+    if st.session_state.get("restored_sha") == zip_sha:
+        upload = None
+    else:
+        try:
+            archive = read_archive(zip_bytes)
+        except ValueError as exc:
+            st.error(str(exc))
+            st.stop()
+        info = archive["manifest"]
+        with st.container(border=True):
+            st.warning(
+                f"Restore the archive made {info['created']}? It contains **{html.escape(info['source_workbook'])}** and "
+                f"decisions for {info['candidates_with_decisions']} candidate(s). This replaces the current decisions, "
+                "employee numbers, notes and audit log."
+            )
+            yes, no, _ = st.columns([2, 2, 5])
+            yes.button("Restore archive", type="primary", width="stretch", on_click=restore_archive, args=(archive, zip_sha))
+            no.caption("Remove the file from the uploader to cancel.")
+        st.stop()
 
 fresh_source = False
 if upload is not None:
@@ -779,6 +873,7 @@ with st.sidebar:
     workbook_bytes = build_workbook(df, st.session_state.audit, st.session_state.hire_th, st.session_state.standby_th)
     if st.button("Save to Excel", type="primary", width="stretch"):
         output_path.write_bytes(workbook_bytes)
+        output_path.with_suffix(".json").write_text(json.dumps(state_payload(), indent=2))
         st.session_state.saved_msg = f"Saved {output_path.name} to {STORE_DIR} at {now_text()}"
     if st.session_state.get("saved_msg"):
         st.success(st.session_state.saved_msg)
@@ -788,6 +883,15 @@ with st.sidebar:
         file_name=output_path.name,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         width="stretch",
+    )
+    st.download_button(
+        "Download archive (.zip)",
+        build_archive(workbook_bytes, output_path.name, raw, workbook_name),
+        file_name=f"{stem}_archive_{datetime.now():%Y%m%d_%H%M}.zip",
+        mime="application/zip",
+        width="stretch",
+        help="The colour-coded Excel report, the decisions and audit log (JSON) and the source workbook, together. "
+        "Upload the zip later to restore everything.",
     )
     if st.session_state.skipped and not include_examples:
         st.caption(f"{st.session_state.skipped} example row(s) hidden.")

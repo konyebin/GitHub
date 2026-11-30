@@ -3,3 +3,4 @@ saved_workbook.xlsx
 *_tracked.xlsx
 .tmp
 *.tmp
+*_tracked.json
