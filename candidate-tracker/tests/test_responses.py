@@ -215,3 +215,44 @@ def test_scores_sheet_round_trip(tmp_path):
         assert back.df.iloc[0]["Role Play Notes"] == "ok | Standby: needs depth"
     ws = openpyxl.load_workbook(__import__("io").BytesIO(scores_sheet_from_df(result.df, template))).active
     assert ws["H10"].value == "=SUM(D10:G10)" and ws["Z11"].value == "=Y11/48" and ws["I10"].value == "Yes"
+
+
+def test_real_form_quirks(tmp_path):
+    """Headings seen in the real export: assessor-list column named like the activity column, long numbered
+    competency headings that mention 'Assessor Look-For', non-breaking spaces, and one standby column per activity."""
+    nb = "\u00a0"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    header = ["ID", "Start time", "Completion time", "Email", "Name", "Choose the candidate interviewed",
+              "Choose the Assessors in your Activity (Track)", "Choose your Activity (Track)"]
+    blocks = {}
+    for activity in ("Role Play", "Interview", "Presentation"):
+        header.append(f"{activity} Comments{nb}(mandatory)")
+        blocks[activity] = len(header)
+        header += [f"{n}. Skill {n} |{nb}Does a thing.\nAssessor Look-For: Did candidate shine in the interview presentation?" for n in range(1, 5)]
+        header += [f"Hiring recommendation (Team Fit) - {activity}", "If Stand-by Candidate provide Comments"]
+    header.append("Last modified time")
+    ws.append(header)
+    order = ["Role Play", "Interview", "Presentation"]
+
+    def add(i, name, activity, hour, scores, rec):
+        row = [None] * len(header)
+        row[0], row[2], row[3], row[4] = i, datetime(2026, 11, 9, hour), "a@x.com", "Assessor"
+        row[5], row[6], row[7] = name, "Someone;Else;", activity + nb
+        base = 8 + order.index(activity) * 7
+        row[base] = f"{activity} comment"
+        row[base + 1 : base + 5] = list(scores)
+        row[base + 5], row[base + 6] = rec + nb, "standby words"
+        ws.append(row)
+
+    add(1, "Dee Roe", "Role Play", 9, (1, 3, 3, 2), "Stand-By")
+    add(2, "Dee Roe", "Interview", 10, (3, 3, 3, 3), "Hire")
+    add(3, "Dee Roe", "Presentation", 11, (2, 4, 4, 3), "Yes")
+    path = tmp_path / "real.xlsx"
+    wb.save(path)
+    result = parse_workbook(path)
+    row = result.df.iloc[0]
+    assert (row["Interview"], row["Role Play"], row["Presentation"]) == (12.0, 9.0, 13.0)
+    assert row["Role Play Rec"] == "Standby" and row["Presentation Rec"] == "Hire"
+    assert row["Role Play Notes"] == "Role Play comment" and result.checks == []
+    assert result.competencies["Role Play"][0] == "1. Skill 1"

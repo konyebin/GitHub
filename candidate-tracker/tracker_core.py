@@ -388,11 +388,15 @@ def _parse_responses_sheet(ws, include_examples: bool, mapping: dict[str, Any] |
         headers = [_text(ws.cell(header_row, c).value) for c in range(1, width + 1)]
         normed = [_norm(h) for h in headers]
         cand_col = next(i for i, h in enumerate(headers) if _is_candidate_question(h))
-        act_col = next((i for i, h in enumerate(normed) if "activity" in h and i != cand_col), None)
-        if act_col is None:
-            act_col = next((i for i, h in enumerate(normed) if "track" in h and i != cand_col), None)
-        if act_col is None:
+        options = [i for i, h in enumerate(normed) if ("activity" in h or "track" in h) and i != cand_col]
+        if not options:
             raise ValueError("found the candidate column but no 'Choose your Activity (Track)' column")
+        hits = {i: 0 for i in options}
+        for row in ws.iter_rows(min_row=header_row + 1, max_row=ws.max_row, values_only=True):
+            for i in options:
+                if i < len(row) and activity_of(row[i]):
+                    hits[i] += 1
+        act_col = max(options, key=lambda i: (hits[i], "assessor" not in normed[i], "your" in normed[i]))
         time_col = next((i for i, h in enumerate(normed) if "completion time" in h), None)
 
     kinds: dict[int, str] = {}
@@ -400,7 +404,11 @@ def _parse_responses_sheet(ws, include_examples: bool, mapping: dict[str, Any] |
     for i, h in enumerate(normed):
         if i in (cand_col, act_col, time_col) or not h or h in _PLAIN_HEADERS or h.startswith("points"):
             continue
-        if re.search(r"stand ?by", h):
+        if re.match(r"^\s*\d+\s*[.)]", headers[i]):
+            kinds[i] = "score"
+        elif "assessor" in h or "activity" in h or "track" in h:
+            continue
+        elif re.search(r"stand ?by", h):
             kinds[i] = "standby"
         elif "recommend" in h or "hiring decision" in h:
             kinds[i] = "rec"
@@ -410,7 +418,10 @@ def _parse_responses_sheet(ws, include_examples: bool, mapping: dict[str, Any] |
             kinds[i] = "total"
         else:
             kinds[i] = "score"
-        bound[i] = activity_of(headers[i])
+        bound[i] = None if kinds[i] == "score" and re.match(r"^\s*\d+\s*[.)]", headers[i]) else activity_of(headers[i])
+    numbered = {i for i, k in kinds.items() if k == "score" and re.match(r"^\s*\d+\s*[.)]", headers[i])}
+    if numbered:
+        kinds = {i: k for i, k in kinds.items() if k != "score" or i in numbered}
 
     layout_notes = [
         f"candidate column: '{headers[cand_col]}'",
@@ -511,7 +522,7 @@ def _parse_responses_sheet(ws, include_examples: bool, mapping: dict[str, Any] |
                          "Detail": f"A score is above the expected maximum of {ITEM_MAX}."}
                     )
                 if label not in competencies and len(chosen["items"]) == 4:
-                    competencies[label] = [re.sub(r"\s+", " ", headers[i]).strip() for i, _ in chosen["items"]]
+                    competencies[label] = [re.sub(r"\s+", " ", headers[i].split("|")[0]).strip() for i, _ in chosen["items"]]
             values_only = [v for _, v in chosen.get("items", [])]
             score = _section_score(values_only, chosen.get("total")) if chosen else None
             record[label] = score
