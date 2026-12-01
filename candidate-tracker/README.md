@@ -64,6 +64,12 @@ note to the candidate marks the flag as "(note added)". Rows named `Example ...`
 
 ## Privacy
 
+### Notes columns
+
+The workbook has a `Comments/Notes` column after each section's Recommendation. The All Candidates table shows them as
+the last three columns (Interview, Role Play and Presentation notes). The Excel export carries the same three columns
+at the end. The editable decision-notes column was removed from the dashboard.
+
 ### Archive and restore
 
 **Download archive (.zip)** in the sidebar bundles three things so they always travel together: the colour-coded
@@ -84,6 +90,9 @@ automatically). If the SSO layer uses a different header, set `TRACKER_USER_HEAD
 found, visits are recorded as "unknown" and the tab lists the header names it received so the right one can be found.
 
 ### Saved dashboard (cloud)
+
+An up-to-date colour-coded copy (`<workbook>_tracked.xlsx`) is rewritten on the volume automatically after every
+change, so nothing needs saving by hand.
 
 Set `TRACKER_STORE_DIR` (the OpenShift manifest sets it to `/data`, a persistent volume) and the app keeps the
 uploaded workbook, decisions, audit log and exports there. The saved workbook loads on every visit. The first

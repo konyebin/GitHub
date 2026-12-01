@@ -51,7 +51,7 @@ DEFAULT_STANDBY_THRESHOLD = 0.70
 
 PARSED_COLUMNS = (
     ["Candidate", "Country", "Salutation"]
-    + [f"{label}{suffix}" for label in SECTIONS.values() for suffix in ("", " Rec", " C1", " C2", " C3", " C4")]
+    + [f"{label}{suffix}" for label in SECTIONS.values() for suffix in ("", " Rec", " Notes", " C1", " C2", " C3", " C4")]
     + ["Total", "Overall %", "Complete", "Source Status", "Buddy", "Source Notes"]
 )
 
@@ -144,10 +144,19 @@ def _section_columns(headers: list[str]) -> dict[str, dict[str, int]]:
             continue
         for needle, label in SECTIONS.items():
             if needle in low and label not in found:
+                notes_idx = next(
+                    (
+                        j
+                        for j in range(idx + 1, min(idx + 4, len(headers)))
+                        if headers[j].lower().startswith("comments")
+                    ),
+                    None,
+                )
                 found[label] = {
                     "total": idx,
                     "items": list(range(max(idx - 4, 0), idx)),
                     "rec": idx + 1,
+                    "notes": notes_idx,
                 }
     missing = [label for label in SECTIONS.values() if label not in found]
     if missing:
@@ -244,6 +253,7 @@ def _parse_sheet(ws, include_examples: bool) -> ParseResult:
             score = _section_score(items, _num(values[cols["total"]]))
             record[label] = score
             record[f"{label} Rec"] = _text(values[cols["rec"]]) if cols["rec"] < width else ""
+            record[f"{label} Notes"] = _text(values[cols["notes"]]) if cols["notes"] is not None else ""
             for n, item in enumerate(items, start=1):
                 record[f"{label} C{n}"] = item
             if score is not None:
@@ -411,6 +421,7 @@ def build_workbook(
     cols = [
         "Candidate", "Country", "Interview", "Role Play", "Presentation", "Total /48",
         "Overall %", "Status", "Score Band", "Flag", "Employee #", "Re-evaluate On", "Buddy", "Notes",
+        "Interview Notes", "Role Play Notes", "Presentation Notes",
     ]
     _header(ws, 1, cols)
     for r, row in enumerate(candidates.to_dict("records"), start=2):
@@ -421,6 +432,7 @@ def build_workbook(
             row["Presentation"], row["Total"], row["Overall %"],
             status, row["Score Band"], row["Flag"], _text(row["Employee #"]), _as_date_text(row["Re-evaluate On"]),
             row["Buddy"], notes,
+            row["Interview Notes"], row["Role Play Notes"], row["Presentation Notes"],
         ]
         for c, value in enumerate(values, start=1):
             cell = ws.cell(r, c, None if (isinstance(value, float) and pd.isna(value)) else value)
@@ -431,6 +443,8 @@ def build_workbook(
                 cell.number_format = "0.0"
             if c in (3, 4, 5, 6, 7, 8, 9):
                 cell.alignment = Alignment(horizontal="center")
+            if c >= 14:
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
             if c == 10 and value:
                 cell.font = Font(bold=True, color="C55A11" if row["Flag Level"] == FLAG_REVIEW else "C00000")
                 cell.border = Border(
@@ -440,6 +454,8 @@ def build_workbook(
     ws.freeze_panes = "B2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{max(ws.max_row, 2)}"
     _autowidth(ws)
+    for c in range(len(cols) - 2, len(cols) + 1):
+        ws.column_dimensions[get_column_letter(c)].width = 48
 
     board = wb.create_sheet("By Status")
     names = {s: candidates[candidates["Status"] == s] for s in ALL_STATUSES}

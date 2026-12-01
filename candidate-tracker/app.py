@@ -201,6 +201,37 @@ def persist(reason: str = "") -> None:
 ARCHIVE_FORMAT = "ase-tracker-archive/1"
 
 
+def autosave_tracked_copy(workbook_bytes: bytes, output_path: Path, include_examples: bool) -> None:
+    """Keep an up-to-date colour-coded copy next to the state so no re-upload or manual save is needed."""
+    signature = hashlib.sha1(
+        json.dumps(
+            [
+                st.session_state.decisions,
+                st.session_state.hire_th,
+                st.session_state.standby_th,
+                (st.session_state.get("saved_info") or {}).get("sha1"),
+                include_examples,
+                output_path.name,
+            ],
+            sort_keys=True,
+            default=str,
+        ).encode()
+    ).hexdigest()
+    marker = STORE_DIR / ".tracked_copy_signature"
+    try:
+        current = marker.read_text().strip() if marker.exists() else ""
+        if current != signature or not output_path.exists():
+            tmp = output_path.with_suffix(".tmp")
+            tmp.write_bytes(workbook_bytes)
+            os.replace(tmp, output_path)
+            marker.write_text(signature)
+            st.session_state.autosaved = f"updated {now_text()}"
+        elif not st.session_state.get("autosaved"):
+            st.session_state.autosaved = f"saved {datetime.fromtimestamp(output_path.stat().st_mtime):%Y-%m-%d %H:%M:%S}"
+    except OSError:
+        pass
+
+
 def build_archive(tracked_xlsx: bytes, tracked_name: str, source_raw: bytes, source_name: str) -> bytes:
     """Bundle the colour-coded report, the tracker state and the source workbook into one zip."""
     state = state_payload()
@@ -443,7 +474,7 @@ def tab_all(df: pd.DataFrame) -> None:
     st.caption(
         "Rows are coloured by status: green is Hire, yellow is Standby, red is No Hire. "
         "'Score says' shows what the percentage alone suggests, and 'Needs review' calls out decisions that disagree with it. "
-        "Change a status, re-evaluation date or note straight in the table."
+        "Change a status or re-evaluation date straight in the table. The last three columns show the interview, role play and presentation notes from the workbook."
     )
     c1, c2, c3 = st.columns([3, 1, 1])
     with c1:
@@ -467,7 +498,8 @@ def tab_all(df: pd.DataFrame) -> None:
         )
     columns = [
         "Candidate", "Country", "Interview", "Role Play", "Presentation", "Total",
-        "Overall %", "Score Band", "Status", "Flag", "Re-evaluate On", "Decision Notes",
+        "Overall %", "Score Band", "Status", "Flag", "Re-evaluate On",
+        "Interview Notes", "Role Play Notes", "Presentation Notes",
     ]
     view = view[columns].reset_index(drop=True)
     if view.empty:
@@ -481,7 +513,8 @@ def tab_all(df: pd.DataFrame) -> None:
         width="stretch",
         height=min(640, 60 + 36 * len(view)),
         key=f"all_editor_{st.session_state.rev}",
-        disabled=["Candidate", "Country", "Interview", "Role Play", "Presentation", "Total", "Overall %", "Score Band", "Flag"],
+        disabled=["Candidate", "Country", "Interview", "Role Play", "Presentation", "Total", "Overall %", "Score Band", "Flag",
+                  "Interview Notes", "Role Play Notes", "Presentation Notes"],
         column_config={
             "Interview": st.column_config.NumberColumn("Interview /16", format="%.1f"),
             "Role Play": st.column_config.NumberColumn("Role Play /16", format="%.1f"),
@@ -492,7 +525,9 @@ def tab_all(df: pd.DataFrame) -> None:
             "Status": st.column_config.SelectboxColumn("Status", options=ALL_STATUSES, required=True),
             "Flag": st.column_config.TextColumn("Needs review", width="large", help="Status and score disagree"),
             "Re-evaluate On": st.column_config.DateColumn("Re-evaluate on", format="YYYY-MM-DD"),
-            "Decision Notes": st.column_config.TextColumn("Notes", width="large"),
+            "Interview Notes": st.column_config.TextColumn("Interview notes", width="large"),
+            "Role Play Notes": st.column_config.TextColumn("Role Play notes", width="large"),
+            "Presentation Notes": st.column_config.TextColumn("Presentation notes", width="large"),
         },
     )
     changed = False
@@ -500,7 +535,6 @@ def tab_all(df: pd.DataFrame) -> None:
         name = row["Candidate"]
         changed |= set_field(name, "status", row["Status"], "Status", commit=False)
         changed |= set_field(name, "reeval", to_iso(row["Re-evaluate On"]), "Re-evaluate on", commit=False)
-        changed |= set_field(name, "notes", clean_text(row["Decision Notes"]), "Notes", commit=False)
     if changed:
         persist()
         st.rerun()
@@ -689,7 +723,7 @@ def tab_insights(df: pd.DataFrame) -> None:
             )
             standby = standby.sort_values("Re-evaluate On", na_position="last")
             st.dataframe(
-                standby[["Candidate", "Overall %", "Re-evaluate On", "Due", "Decision Notes"]].reset_index(drop=True),
+                standby[["Candidate", "Overall %", "Re-evaluate On", "Due"]].reset_index(drop=True),
                 hide_index=True,
                 width="stretch",
                 column_config={"Overall %": st.column_config.ProgressColumn("Overall", min_value=0.0, max_value=1.0, format="percent")},
@@ -799,13 +833,12 @@ def review_table(frame: pd.DataFrame) -> None:
     show = show.assign(Level=show["Flag Level"].map({FLAG_HIGH: "High"}).fillna("Review"))
     show = show.sort_values(["Level", "Overall %"], ascending=[True, False])
     st.dataframe(
-        show[["Level", "Candidate", "Status", "Overall %", "Score Band", "Issue", "Decision Notes"]].reset_index(drop=True),
+        show[["Level", "Candidate", "Status", "Overall %", "Score Band", "Issue"]].reset_index(drop=True),
         hide_index=True,
         width="stretch",
         column_config={
             "Overall %": st.column_config.ProgressColumn("Overall", min_value=0.0, max_value=1.0, format="percent"),
             "Score Band": "Score says",
-            "Decision Notes": "Notes",
         },
     )
 
@@ -1010,12 +1043,16 @@ with st.sidebar:
         persist()
         st.rerun()
     workbook_bytes = build_workbook(df, st.session_state.audit, st.session_state.hire_th, st.session_state.standby_th)
+    if PERSIST_WORKBOOK:
+        autosave_tracked_copy(workbook_bytes, output_path, include_examples)
     if st.button("Save to Excel", type="primary", width="stretch"):
         output_path.write_bytes(workbook_bytes)
         output_path.with_suffix(".json").write_text(json.dumps(state_payload(), indent=2))
         st.session_state.saved_msg = f"Saved {output_path.name} to {STORE_DIR} at {now_text()}"
     if st.session_state.get("saved_msg"):
         st.success(st.session_state.saved_msg)
+    if PERSIST_WORKBOOK and st.session_state.get("autosaved"):
+        st.caption(f"Updated copy kept on the server automatically: {output_path.name} ({st.session_state.autosaved}).")
     st.download_button(
         "Download .xlsx",
         workbook_bytes,
@@ -1073,7 +1110,7 @@ with banner:
         ):
             st.caption(
                 "High means a Hire below the Maybe line, or a No Hire above the Hire line. Review means a smaller gap, "
-                "such as a Hire in the Maybe range. Add a note on the All Candidates tab to record why."
+                "such as a Hire in the Maybe range."
             )
             review_table(flagged_df)
 

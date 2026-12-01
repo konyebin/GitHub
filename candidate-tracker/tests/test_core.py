@@ -157,3 +157,45 @@ def test_workbook_with_no_usable_sheet_raises(tmp_path):
         assert "Candidate Name" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+def _with_section_notes(tmp_path):
+    wb = openpyxl.load_workbook(SAMPLES / "FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx")
+    ws = wb.worksheets[0]
+    header = next(c.row for row in ws.iter_rows(max_row=40) for c in row if str(c.value).lower() == "candidate name")
+    comment_cols = [c.column for c in ws[header] if str(c.value).lower().startswith("comments")]
+    name_col = next(c.column for c in ws[header] if str(c.value).lower() == "candidate name")
+    first = next(
+        r for r in range(header + 1, ws.max_row + 1)
+        if ws.cell(r, name_col).value and not str(ws.cell(r, name_col).value).lower().startswith("example")
+    )
+    ws.cell(first, comment_cols[0], "Strong story on resilience")
+    ws.cell(first, comment_cols[1], "Handled objections well")
+    ws.cell(first, comment_cols[2], "Needs deeper technical depth")
+    path = tmp_path / "notes.xlsx"
+    wb.save(path)
+    return path, ws.cell(first, name_col).value
+
+
+def test_section_notes_are_parsed(tmp_path):
+    path, name = _with_section_notes(tmp_path)
+    df = parse_workbook(path).df
+    row = df[df["Candidate"] == name].iloc[0]
+    assert row["Interview Notes"] == "Strong story on resilience"
+    assert row["Role Play Notes"] == "Handled objections well"
+    assert row["Presentation Notes"] == "Needs deeper technical depth"
+
+
+def test_section_notes_in_export(tmp_path):
+    path, name = _with_section_notes(tmp_path)
+    df = parse_workbook(path).df
+    df["Status"] = UNASSIGNED
+    df["Employee #"] = ""
+    df["Re-evaluate On"] = None
+    df["Decision Notes"] = ""
+    wb = openpyxl.load_workbook(__import__("io").BytesIO(build_workbook(df, [], 0.85, 0.7)))
+    ws = wb["All Candidates"]
+    headers = [c.value for c in ws[1]]
+    assert headers[-3:] == ["Interview Notes", "Role Play Notes", "Presentation Notes"]
+    row = next(r for r in ws.iter_rows(min_row=2) if r[0].value == name)
+    assert [c.value for c in row[-3:]] == ["Strong story on resilience", "Handled objections well", "Needs deeper technical depth"]
