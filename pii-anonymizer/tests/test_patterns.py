@@ -1,6 +1,6 @@
 import pytest
 
-from pii_redactor.detectors import patterns
+from pii_anonymizer.detectors import patterns
 
 
 def texts(spans, text):

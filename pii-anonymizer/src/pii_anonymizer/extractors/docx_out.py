@@ -1,7 +1,7 @@
-"""Writes a brand-new, text-only .docx from already-redacted paragraphs.
+"""Writes a brand-new, text-only .docx from already-anonymized paragraphs.
 
 Used for formats that are *converted* (PDF, plain text). Nothing from the source file is carried over except the
-redacted text itself: no images, links, annotations, form fields, bookmarks, metadata, XMP or revision history. A
+anonymized text itself: no images, links, annotations, form fields, bookmarks, metadata, XMP or revision history. A
 reader cannot recover anything because the original content never enters the new file.
 """
 
@@ -21,7 +21,7 @@ _BAD_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
 class ParaUnit(Unit):
-    """One output paragraph. ``out`` holds the redacted text once ``apply`` has run."""
+    """One output paragraph. ``out`` holds the anonymized text once ``apply`` has run."""
 
     def __init__(self, text: str, location: str, bold: bool = False, page_break: bool = False):
         self.text = text

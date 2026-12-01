@@ -13,8 +13,8 @@ from .policy import REASON_TEXT
 class FileResult:
     source: str
     output: str = ""
-    status: str = "redacted"  # redacted | clean | skipped | error | dry-run
-    findings: list[Finding] = field(default_factory=list)  # redacted
+    status: str = "anonymized"  # anonymized | clean | skipped | error | dry-run
+    findings: list[Finding] = field(default_factory=list)  # anonymized
     kept: list[Finding] = field(default_factory=list)  # detected but deliberately left alone
     notes: list[str] = field(default_factory=list)
 
@@ -57,7 +57,7 @@ def print_console(results: list[FileResult], show_values: bool = False, verbose:
             print(f"  total {sum(counts.values())}: {summary}", file=out)
             total.update(counts)
         if r.kept:
-            print(f"  kept (not redacted): {len(r.kept)}", file=out)
+            print(f"  kept (not anonymized): {len(r.kept)}", file=out)
             if verbose:
                 for f in r.kept:
                     why = REASON_TEXT.get(f.detector, f.detector)
@@ -67,7 +67,7 @@ def print_console(results: list[FileResult], show_values: bool = False, verbose:
         print(file=out)
     done = [r for r in results if r.status not in ("skipped", "error")]
     print(
-        f"{len(done)} file(s) processed, {sum(total.values())} item(s) redacted"
+        f"{len(done)} file(s) processed, {sum(total.values())} item(s) anonymized"
         + (f" ({', '.join(f'{k}={v}' for k, v in sorted(total.items()))})" if total else ""),
         file=out,
     )

@@ -37,7 +37,7 @@ class Span:
 
 @dataclass
 class Finding:
-    """One redaction, as shown in the report."""
+    """One anonymization, as shown in the report."""
 
     source: str
     output: str
@@ -46,7 +46,7 @@ class Finding:
     original: str
     placeholder: str
     detector: str  # for status "kept": why it was left alone (see policy.REASON_TEXT)
-    status: str = "redacted"  # "redacted" | "kept" (detected but deliberately not redacted)
+    status: str = "anonymized"  # "anonymized" | "kept" (detected but deliberately not anonymized)
 
 
 @dataclass(frozen=True)

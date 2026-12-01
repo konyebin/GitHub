@@ -1,6 +1,6 @@
 import pytest
 
-from pii_redactor.engine import Engine
+from pii_anonymizer.engine import Engine
 
 
 @pytest.fixture(scope="module")
@@ -14,7 +14,7 @@ def plain():
 
 
 def red(engine, text):
-    return engine.redact(text, engine.prepare([text]))
+    return engine.anonymize(text, engine.prepare([text]))
 
 
 @pytest.mark.parametrize(
@@ -43,9 +43,9 @@ def test_names_removed(plain, text, gone):
     assert "[NAME]" in out
 
 
-def test_chain_rule_redacts_capitalized_word_after_a_name(plain):
+def test_chain_rule_anonymizes_capitalized_word_after_a_name(plain):
     out = red(plain, "I spoke to Priya Sharma Quarterly about it")
-    assert "Quarterly" not in out  # capitalized word after a redacted name goes too
+    assert "Quarterly" not in out  # capitalized word after an anonymized name goes too
 
 
 def test_chain_does_not_swallow_lowercase_or_stopwords(plain):
@@ -63,10 +63,10 @@ def test_not_names_are_kept(plain):
     assert out == "The Software Engineer at Cisco leads the Webex project on Monday."
 
 
-def test_known_names_are_redacted_everywhere_in_document(plain):
+def test_known_names_are_anonymized_everywhere_in_document(plain):
     texts = ["Name: Xiomara Quispe", "Later Quispe said hi", "xiomara left"]
     ctx = plain.prepare(texts)
-    outs = [plain.redact(t, ctx) for t in texts]
+    outs = [plain.anonymize(t, ctx) for t in texts]
     assert "Quispe" not in outs[1]
     assert "Xiomara" not in outs[0]
 
@@ -74,7 +74,7 @@ def test_known_names_are_redacted_everywhere_in_document(plain):
 def test_email_local_part_teaches_names(plain):
     texts = ["Write to olusegun.adeyemi@example.com", "Thanks, Olusegun"]
     ctx = plain.prepare(texts)
-    assert "Olusegun" not in plain.redact(texts[1], ctx)
+    assert "Olusegun" not in plain.anonymize(texts[1], ctx)
 
 
 def test_ner_catches_unlisted_name(engine):

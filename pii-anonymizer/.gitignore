@@ -3,13 +3,13 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Redacted outputs (name__.ext) and reports contain derived or original PII: keep local
+# Anonymized outputs (name__.ext) and reports contain derived or original PII: keep local
 # (the leading [!_] keeps __init__.py and similar dunder files tracked)
 [!_]*__.*
 
-# Where redacted copies are saved by default (the folder itself stays tracked)
-redacted files/*
-!redacted files/.gitkeep
+# Where anonymized copies are saved by default (the folder itself stays tracked)
+anonymized files/*
+!anonymized files/.gitkeep
 
 # Local settings (folder paths); .env.example is the tracked template
 .env

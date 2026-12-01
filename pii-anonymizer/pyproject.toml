@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pii-redactor"
+name = "pii-anonymizer"
 version = "0.1.0"
-description = "Local, offline PII redactor for docx, pptx, xlsx, pdf and text files."
+description = "Local, offline PII anonymizer for docx, pptx, xlsx, pdf and text files."
 requires-python = ">=3.10"
 dependencies = [
     "python-docx>=1.1",
@@ -20,14 +20,14 @@ dependencies = [
 dev = ["pytest", "openpyxl", "names-dataset", "pycountry"]
 
 [project.scripts]
-pii-redactor = "pii_redactor.cli:main"
-pii-redactor-gui = "pii_redactor.web.server:main"
+pii-anonymizer = "pii_anonymizer.cli:main"
+pii-anonymizer-gui = "pii_anonymizer.web.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-pii_redactor = ["data/*.txt", "web/static/*"]
+pii_anonymizer = ["data/*.txt", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

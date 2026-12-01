@@ -1,4 +1,4 @@
-"""Plain text (.txt, .md) handler: converts to a clean redacted ``.docx`` (one paragraph per line)."""
+"""Plain text (.txt, .md) handler: converts to a clean anonymized ``.docx`` (one paragraph per line)."""
 
 from __future__ import annotations
 

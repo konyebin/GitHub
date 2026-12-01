@@ -1,6 +1,6 @@
-from pii_redactor.engine import merge_spans, redact_text
-from pii_redactor.extractors.base import replace_in_segments
-from pii_redactor.models import EMAIL, NAME, PHONE, Span
+from pii_anonymizer.engine import merge_spans, anonymize_text
+from pii_anonymizer.extractors.base import replace_in_segments
+from pii_anonymizer.models import EMAIL, NAME, PHONE, Span
 
 
 def test_merge_prefers_priority_then_length():
@@ -9,10 +9,10 @@ def test_merge_prefers_priority_then_length():
     assert [(s.category, s.start, s.end) for s in merged] == [(EMAIL, 2, 8), (PHONE, 20, 25)]
 
 
-def test_redact_text_applies_placeholders_right_to_left():
+def test_anonymize_text_applies_placeholders_right_to_left():
     text = "a john b 555"
     spans = [Span(2, 6, NAME, "n"), Span(9, 12, PHONE, "p")]
-    assert redact_text(text, spans) == "a [NAME] b [PHONE]"
+    assert anonymize_text(text, spans) == "a [NAME] b [PHONE]"
 
 
 def test_replace_in_segments_keeps_runs_and_puts_placeholder_once():

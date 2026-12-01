@@ -1,13 +1,13 @@
-"""What must *not* be redacted (schools, brands, places, user allowlist) and what must *always* be.
+"""What must *not* be anonymized (schools, brands, places, user allowlist) and what must *always* be.
 
 Everything is local: the bundled phrase lists live in ``data/`` and the user's own rules in a plain text file.
 
-Rules file (``~/.pii-redactor/allowlist.txt`` by default, or ``PII_REDACTOR_RULES`` in the settings file)::
+Rules file (``~/.pii-anonymizer/allowlist.txt`` by default, or ``PII_ANONYMIZER_RULES`` in the settings file)::
 
     # one phrase per line; matching ignores case, accents and punctuation
-    Eastern Carolina University        <- never redact this
+    Eastern Carolina University        <- never anonymize this
 
-The file is an allowlist only. Text that must be redacted is never stored: choosing "Redact" in the GUI applies to
+The file is an allowlist only. Text that must be anonymized is never stored: choosing "Anonymize" in the GUI applies to
 that session and is not written anywhere.
 """
 
@@ -190,7 +190,7 @@ def org_core(phrase: str) -> str | None:
 
 
 def default_rules_path() -> Path:
-    return path_setting("PII_REDACTOR_RULES") or Path.home() / ".pii-redactor" / "allowlist.txt"
+    return path_setting("PII_ANONYMIZER_RULES") or Path.home() / ".pii-anonymizer" / "allowlist.txt"
 
 
 def parse_rules(lines: Iterable[str]) -> tuple[list[str], list[tuple[str, str]]]:
@@ -200,15 +200,15 @@ def parse_rules(lines: Iterable[str]) -> tuple[list[str], list[tuple[str, str]]]
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if _FORCE_LINE.match(line):  # "!phrase" (always redact) is no longer read: it would store the PII itself
+        if _FORCE_LINE.match(line):  # "!phrase" (always anonymize) is no longer read: it would store the PII itself
             continue
         allow.append(line)
     return allow, force
 
 
 def save_rule(path: Path, phrase: str, mode: str, category: str = NAME) -> None:
-    """Remember an allowlist entry. ``mode="redact"`` only removes the phrase from the allowlist: text that must be
-    redacted is never written to disk (the file is a list of things to keep, not of the PII itself)."""
+    """Remember an allowlist entry. ``mode="anonymize"`` only removes the phrase from the allowlist: text that must be
+    anonymized is never written to disk (the file is a list of things to keep, not of the PII itself)."""
     phrase = " ".join(phrase.split())
     if not phrase or phrase.startswith(("#", "!")) or "\n" in phrase:
         raise ValueError("unusable phrase")
@@ -230,7 +230,7 @@ def save_rule(path: Path, phrase: str, mode: str, category: str = NAME) -> None:
 def save_rules(path: Path, rules: Iterable[tuple[str, str, str]]) -> int:
     """Save many decisions at once, ``(phrase, mode, category)`` each; one read and one write. Returns how many.
 
-    Only ``allow`` phrases are stored. A ``redact`` decision removes the phrase from the file and is not recorded."""
+    Only ``allow`` phrases are stored. A ``anonymize`` decision removes the phrase from the file and is not recorded."""
     existing = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     decided: dict[str, str | None] = {}
     for phrase, mode, category in rules:
@@ -282,7 +282,7 @@ class Scan:
 
 
 class Policy:
-    """Bundled exclusions plus the user's allow / always-redact phrases."""
+    """Bundled exclusions plus the user's allow / always-anonymize phrases."""
 
     def __init__(
         self,
@@ -329,7 +329,7 @@ class Policy:
 
     @property
     def rule_counts(self) -> dict[str, int]:
-        return {"allow": len(self.allow_phrases), "redact": len(self.force_phrases)}
+        return {"allow": len(self.allow_phrases), "anonymize": len(self.force_phrases)}
 
     # -- scanning
 

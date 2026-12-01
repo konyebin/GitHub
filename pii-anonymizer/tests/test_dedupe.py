@@ -7,9 +7,9 @@ import docx
 import pytest
 
 from conftest import docx_text
-from pii_redactor import cli
-from pii_redactor.extractors.dedupe import fingerprint, find_duplicate
-from pii_redactor.web.app import create_app
+from pii_anonymizer import cli
+from pii_anonymizer.extractors.dedupe import fingerprint, find_duplicate
+from pii_anonymizer.web.app import create_app
 
 BODY = [
     "Led a team of twelve engineers across three product lines.",
@@ -40,7 +40,7 @@ def run_cli(engine, monkeypatch, tmp_path):
 
     def go(*files):
         cli.main([str(f) for f in files] + ["-q", "--keep-old"])
-        return sorted(p.name for p in (tmp_path / "redacted files").iterdir())
+        return sorted(p.name for p in (tmp_path / "anonymized files").iterdir())
 
     return go
 
@@ -50,11 +50,11 @@ def test_rerun_of_the_same_document_replaces_it_and_keeps_the_number(run_cli, tm
     src.parent.mkdir()
     make_resume(src)
     assert run_cli(src) == ["candidate1.docx"]
-    first = (tmp_path / "redacted files" / "candidate1.docx").read_bytes()
+    first = (tmp_path / "anonymized files" / "candidate1.docx").read_bytes()
     assert run_cli(src) == ["candidate1.docx"]  # no candidate2
     assert "replaced it instead of saving a duplicate" in capsys.readouterr().out
-    assert (tmp_path / "redacted files" / "candidate1.docx").exists() and first  # still a valid, redacted file
-    assert "Xiomara" not in docx_text(tmp_path / "redacted files" / "candidate1.docx")
+    assert (tmp_path / "anonymized files" / "candidate1.docx").exists() and first  # still a valid, anonymized file
+    assert "Xiomara" not in docx_text(tmp_path / "anonymized files" / "candidate1.docx")
 
 
 def test_a_different_person_on_the_same_template_is_not_a_duplicate(run_cli, tmp_path):
@@ -62,7 +62,7 @@ def test_a_different_person_on_the_same_template_is_not_a_duplicate(run_cli, tmp
     a.parent.mkdir()
     make_resume(a)
     other = [s.replace("twelve", "eleven").replace("ten minutes", "five minutes") for s in BODY]
-    make_resume(b, name="Priya Ramanathan", body=other)  # same header after redaction, different content
+    make_resume(b, name="Priya Ramanathan", body=other)  # same header after anonymization, different content
     assert run_cli(a, b) == ["candidate1.docx", "candidate2.docx"]
 
 
@@ -88,7 +88,7 @@ def test_documents_with_too_little_text_are_never_matched(run_cli, tmp_path):
 
 def test_fingerprint_ignores_placeholders_and_short_lines(tmp_path):
     a, b = tmp_path / "a.docx", tmp_path / "b.docx"
-    make_resume(a, name="[NAME]")
+    make_resume(a, name="[PERSON 1]")
     make_resume(b, name="Experience")  # a heading is not a sentence
     assert fingerprint(a) == fingerprint(b) and fingerprint(a).count("|") == 4  # exactly five sentences
 
@@ -118,6 +118,6 @@ def test_gui_uploading_the_same_document_twice_keeps_one_candidate(engine, tmp_p
     first, second = upload("jane.docx"), upload("jane again.docx")
     assert first["output_name"] == second["output_name"] == "candidate1.docx"
     assert any("replaced it" in n for n in second["notes"])
-    assert [p.name for p in (tmp_path / "redacted files").iterdir()] == ["candidate1.docx"]
+    assert [p.name for p in (tmp_path / "anonymized files").iterdir()] == ["candidate1.docx"]
     z = client.get(f"/api/jobs/{job}/download.zip")
     assert z.status_code == 200

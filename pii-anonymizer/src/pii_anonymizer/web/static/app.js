@@ -13,9 +13,9 @@ const state = {
   sort: { key: null, desc: false },
   limit: ROW_PAGE,
   mask: false,
-  statuses: new Set(["redacted", "kept"]),
+  statuses: new Set(["anonymized", "kept"]),
   selected_rows: new Set(),   // phrases ticked in the table (lowercased)
-  pending: new Map(),         // phrase (lowercased) -> { phrase, action: "allow" | "redact", category }
+  pending: new Map(),         // phrase (lowercased) -> { phrase, action: "allow" | "anonymize", category }
   extensions: [],
   queue: [],            // files being uploaded: { name, stage: "queued" | "working" }
   busy: false,
@@ -166,8 +166,8 @@ async function handleInputFolder() {
 function allFindings() {
   const rows = [];
   for (const f of state.files) {
-    for (const fd of f.findings) rows.push({ ...fd, status: "redacted", file: f.name, fileId: f.id });
-    for (const kd of f.kept || []) rows.push({ category: kd.category, original: kd.original, location: kd.location, placeholder: "kept (not redacted)", detector: kd.reason_text, reason: kd.reason, status: "kept", file: f.name, fileId: f.id });
+    for (const fd of f.findings) rows.push({ ...fd, status: "anonymized", file: f.name, fileId: f.id });
+    for (const kd of f.kept || []) rows.push({ category: kd.category, original: kd.original, location: kd.location, placeholder: "kept (not anonymized)", detector: kd.reason_text, reason: kd.reason, status: "kept", file: f.name, fileId: f.id });
   }
   return rows;
 }
@@ -185,16 +185,16 @@ function visibleRows() {
 
 function renderCards() {
   const everything = allFindings();
-  const all = everything.filter((r) => r.status === "redacted");
+  const all = everything.filter((r) => r.status === "anonymized");
   const keptN = everything.length - all.length;
   const counts = Object.fromEntries(CATEGORIES.map((c) => [c, all.filter((r) => r.category === c).length]));
-  const processed = state.files.filter((f) => f.status === "redacted" || f.status === "clean").length;
-  const cards = [["Files", state.files.length], ["Redacted", processed], ["Items removed", all.length], ["Kept (not redacted)", keptN], ...CATEGORIES.map((c) => [c[0] + c.slice(1).toLowerCase(), counts[c]])];
+  const processed = state.files.filter((f) => f.status === "anonymized" || f.status === "clean").length;
+  const cards = [["Files", state.files.length], ["Anonymized", processed], ["Items removed", all.length], ["Kept (not anonymized)", keptN], ...CATEGORIES.map((c) => [c[0] + c.slice(1).toLowerCase(), counts[c]])];
   $("cards").replaceChildren(...cards.map(([lbl, num]) => h("div", { class: "card" }, h("div", { class: "num", text: String(num) }), h("div", { class: "lbl", text: lbl }))));
 }
 
 function renderFileList() {
-  const total = allFindings().filter((r) => r.status === "redacted").length;
+  const total = allFindings().filter((r) => r.status === "anonymized").length;
   const items = [fileItem({ id: "all", name: "All files", status: null, counts: {}, findings: { length: total }, kept: [], output_name: "", notes: [] })];
   for (const f of state.files) items.push(fileItem(f));
   for (const q of state.queue) items.push(queueItem(q));
@@ -216,14 +216,14 @@ function fileItem(f) {
   if ((f.kept || []).length) row2.append(h("span", { class: "pill kept", text: `kept ${f.kept.length}` }));
   if (f.linked) row2.append(h("span", { class: "pill linked", title: "Names in this file are linked to another file of this session: both say [CANDIDATE N] with the same N", text: "linked" }));
   for (const [cat, n] of Object.entries(f.counts || {})) row2.append(h("span", { class: `pill ${cat}`, text: `${cat.toLowerCase()} ${n}` }));
-  if (f.output_name && state.job && f.id >= 0) row2.append(h("a", { class: "dl", href: "#", title: "Show this file in the redacted files folder", onclick: (e) => { e.preventDefault(); e.stopPropagation(); reveal(f.id); }, text: "show in folder" }));
+  if (f.output_name && state.job && f.id >= 0) row2.append(h("a", { class: "dl", href: "#", title: "Show this file in the anonymized files folder", onclick: (e) => { e.preventDefault(); e.stopPropagation(); reveal(f.id); }, text: "show in folder" }));
   if (f.output_name && state.job && f.id >= 0) row2.append(h("a", { class: "dl", href: `/api/jobs/${state.job}/files/${f.id}/download`, title: f.output_name, onclick: (e) => e.stopPropagation(), text: "download" }));
   return h("li", { class: `file${active ? " active" : ""}`, onclick: () => select(f.id) }, row1, row2);
 }
 
 function renderStatusChips() {
   const rows = allFindings().filter((r) => state.selected === "all" || r.fileId === state.selected);
-  $("statusChips").replaceChildren(...["redacted", "kept"].map((st) => {
+  $("statusChips").replaceChildren(...["anonymized", "kept"].map((st) => {
     const n = rows.filter((r) => r.status === st).length;
     return h("button", { class: `chip${state.statuses.has(st) ? " on" : ""}`, type: "button", onclick: () => { state.statuses.has(st) ? state.statuses.delete(st) : state.statuses.add(st); state.limit = ROW_PAGE; renderDetail(); renderStatusChips(); renderChips(); }, text: `${st} ${n}` });
   }));
@@ -304,13 +304,13 @@ async function reveal(id) {
   try { await api(`/api/jobs/${state.job}/files/${id}/reveal`, { method: "POST" }); } catch (e) { banner(`Could not show the file: ${e.message}`); }
 }
 
-const STATUS_TEXT = { redacted: "Redacted", kept: "Kept" };
+const STATUS_TEXT = { anonymized: "Anonymized", kept: "Kept" };
 
 // The current state as plain text. A choice that is not saved yet shows the old state crossed out and the new one next to it.
 function statusCell(r) {
   const p = state.pending.get(r.original.toLowerCase());
   if (!p) return h("td", { class: `status ${r.status}`, text: STATUS_TEXT[r.status] });
-  const next = p.action === "allow" ? "kept" : "redacted";
+  const next = p.action === "allow" ? "kept" : "anonymized";
   return h("td", { class: "status unsaved" }, h("s", { text: STATUS_TEXT[r.status] }), " \u2192 ", h("span", { text: `${STATUS_TEXT[next]} (not saved yet)` }));
 }
 
@@ -319,7 +319,7 @@ function stage(action) {
   const byPhrase = new Map();
   for (const r of allFindings()) if (state.selected_rows.has(r.original.toLowerCase())) byPhrase.set(r.original.toLowerCase(), r);
   for (const [k, r] of byPhrase) {
-    const changes = action === "allow" ? r.status === "redacted" : r.status === "kept";
+    const changes = action === "allow" ? r.status === "anonymized" : r.status === "kept";
     if (changes) state.pending.set(k, { phrase: r.original, action, category: r.category });
     else state.pending.delete(k);
   }
@@ -331,7 +331,7 @@ function stage(action) {
 function renderDecideBar() {
   const n = state.selected_rows.size, p = state.pending.size;
   $("selCount").textContent = `${n} selected`;
-  $("keepSel").disabled = $("redactSel").disabled = n === 0 || state.busy;
+  $("keepSel").disabled = $("anonymizeSel").disabled = n === 0 || state.busy;
   $("pendingCount").textContent = p ? `${p} unsaved change${p === 1 ? "" : "s"}` : "";
   $("discardPending").hidden = p === 0;
   $("saveBtn").disabled = p === 0 || state.busy;
@@ -394,7 +394,7 @@ async function saveDecisions() {
     state.selected_rows.clear();
     const parts = [];
     if (res.allowed) parts.push(`${plural(res.allowed, "item")} added to your allowlist (${res.rules_file})`);
-    if (res.session_only) parts.push(`${plural(res.session_only, "redact choice")} applied (not stored anywhere)`);
+    if (res.session_only) parts.push(`${plural(res.session_only, "anonymize choice")} applied (not stored anywhere)`);
     toast(`Done: ${parts.join("; ")}. Re-checked ${plural(done, "file")} in ${res.saved_dir}. Nothing more is running; you can safely close this tab.`, "ok");
   } catch (e) {
     toast(`Your choices were saved, but re-checking stopped at ${done} of ${todo.length} files: ${e.message}. Press Save again to finish.`, "err");
@@ -429,7 +429,7 @@ function wire() {
   $("openBtn").addEventListener("click", openFolder);
   $("inputBtn").addEventListener("click", handleInputFolder);
   $("keepSel").addEventListener("click", () => stage("allow"));
-  $("redactSel").addEventListener("click", () => stage("redact"));
+  $("anonymizeSel").addEventListener("click", () => stage("anonymize"));
   $("saveBtn").addEventListener("click", saveDecisions);
   $("discardPending").addEventListener("click", () => { state.pending.clear(); state.selected_rows.clear(); renderDecideBar(); renderDetail(); });
   $("selectAll").addEventListener("change", (e) => {
@@ -460,7 +460,7 @@ function wire() {
   api("/api/info").then((info) => {
     state.extensions = info.extensions;
     $("savedDir").textContent = info.saved_dir;
-    if (info.input_dir) { $("inputBtn").hidden = false; $("inputBtn").title = `Redact every file in ${info.input_dir}`; }
+    if (info.input_dir) { $("inputBtn").hidden = false; $("inputBtn").title = `Anonymize every file in ${info.input_dir}`; }
     $("dropSub").textContent = `Supported: ${info.extensions.join(", ")}. Multiple files are fine.`;
   }).catch(() => {});
 }

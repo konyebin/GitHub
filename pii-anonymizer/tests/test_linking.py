@@ -4,10 +4,10 @@ import openpyxl
 import pytest
 
 from conftest import FAKE_PII, docx_text, make_docx, xlsx_all_text
-from pii_redactor import cli
-from pii_redactor.engine import Engine
-from pii_redactor.linking import CandidateLinker, normalize_name
-from pii_redactor.models import NAME, Span
+from pii_anonymizer import cli
+from pii_anonymizer.engine import Engine
+from pii_anonymizer.linking import CandidateLinker, normalize_name
+from pii_anonymizer.models import NAME, Span
 
 
 def test_span_label_overrides_the_placeholder_only_when_set():
@@ -51,15 +51,15 @@ def cell(path, ref, sheet="Sheet"):
 def test_resume_and_spreadsheet_share_the_same_number(batch, tmp_path, engine):
     results = {r.source.rsplit("/", 1)[-1]: r for r in run(batch, tmp_path, engine)}
     resume, roster = results["resume_one.docx"], results["roster.xlsx"]
-    assert resume.status == roster.status == "redacted"
+    assert resume.status == roster.status == "anonymized"
     n = int(resume.output.rsplit("candidate", 1)[1].split(".")[0].split("_")[0])
     text = docx_text(resume.output)
     assert f"[CANDIDATE {n}]" in text and "Xiomara" not in text
-    # the roster uses the same number for the same person; people without a resume stay a plain [NAME]
+    # the roster uses the same number for the same person; people without a resume are numbered separately
     assert cell(roster.output, "A2", "Sheet") == f"[CANDIDATE {n}]"
-    assert cell(roster.output, "B2", "Sheet") == "[EMAIL]"
+    assert cell(roster.output, "B2", "Sheet") == "[EMAIL 1]"
     # Priya and Olusegun are only mentioned in the resume (not its own name), so they are not tied to it
-    assert cell(roster.output, "A3") == "[NAME]" and cell(roster.output, "A4") == "[NAME]"
+    assert cell(roster.output, "A3") == "[PERSON 1]" and cell(roster.output, "A4") == "[PERSON 2]"
     assert any("linked" in note for note in resume.notes)
     blob = xlsx_all_text(roster.output)
     assert not any(p in blob for p in FAKE_PII)
@@ -74,14 +74,14 @@ def test_name_in_the_filename_links_when_the_text_does_not_say_it(tmp_path, engi
     out = by_name["Xiomara_Quispe.txt"].output
     n = out.rsplit("candidate", 1)[1].split(".")[0]
     assert cell(by_name["roster.xlsx"].output, "A2") == f"[CANDIDATE {n}]"
-    assert cell(by_name["roster.xlsx"].output, "A3") == "[NAME]"  # no resume: ordinary redaction
+    assert cell(by_name["roster.xlsx"].output, "A3") == "[PERSON 1]"  # no resume: ordinary anonymization
 
 
 def test_different_format_does_not_link(tmp_path, engine):
     d = tmp_path / "in"
     d.mkdir()
     (d / "Xiomara Quispe.txt").write_text("Skills: plumbing.\n")
-    make_roster(d / "roster.xlsx", ["Quispe, Xiomara"])  # same person, other format: not linked, still redacted
+    make_roster(d / "roster.xlsx", ["Quispe, Xiomara"])  # same person, other format: not linked, still anonymized
     by_name = {r.source.rsplit("/", 1)[-1]: r for r in cli.run([d], out_dir=tmp_path / "out", engine=engine)}
     assert "CANDIDATE" not in str(cell(by_name["roster.xlsx"].output, "A2"))
     assert "Quispe" not in str(cell(by_name["roster.xlsx"].output, "A2"))
@@ -95,7 +95,7 @@ def test_name_shared_by_two_resumes_is_not_linked(tmp_path, engine):
     make_roster(d / "roster.xlsx", ["Xiomara Quispe"])
     results = cli.run([d], out_dir=tmp_path / "out", engine=engine)
     roster = next(r for r in results if r.source.endswith("roster.xlsx"))
-    assert cell(roster.output, "A2") == "[NAME]"
+    assert cell(roster.output, "A2") == "[PERSON 1]"
     assert any("not linked" in note for note in roster.notes)
     assert not any("linked to a spreadsheet" in n for r in results for n in r.notes)
 
@@ -103,7 +103,7 @@ def test_name_shared_by_two_resumes_is_not_linked(tmp_path, engine):
 def test_no_link_flag_and_no_spreadsheet_behave_as_before(batch, tmp_path, engine):
     results = run(batch, tmp_path, engine, link=False)
     roster = next(r for r in results if r.source.endswith("roster.xlsx"))
-    assert cell(roster.output, "A2") == "[NAME]"
+    assert cell(roster.output, "A2") == "[PERSON 1]"
     only_resume = tmp_path / "solo"
     only_resume.mkdir()
     make_docx(only_resume / "resume_one.docx")
@@ -130,7 +130,7 @@ def test_nothing_about_the_link_is_written_to_disk(batch, tmp_path, engine):
     before = set(tmp_path.rglob("*"))
     results = run(batch, tmp_path, engine)
     out = tmp_path / "out"
-    assert {p for p in tmp_path.rglob("*")} - before == {out, *out.iterdir()}  # only the redacted copies
+    assert {p for p in tmp_path.rglob("*")} - before == {out, *out.iterdir()}  # only the anonymized copies
     assert sorted(p.suffix for p in out.iterdir()) == [".docx", ".xlsx"]
     assert not any(n in p.name for p in out.iterdir() for n in ("Xiomara", "Quispe"))
 
@@ -161,7 +161,7 @@ def test_resume_word_in_the_filename_is_ignored_for_matching_but_kept_in_the_out
     n = number_in(out)
     assert out.endswith(f"candidate{n}_resume.docx")  # PDFs and text still become Word files
     assert cell(results["roster.xlsx"].output, "A2") == f"[CANDIDATE {n}]"
-    # the saved copy is still recognised as an output and never redacted again
+    # the saved copy is still recognised as an output and never anonymized again
     again = cli.run([tmp_path / "out" / f"candidate{n}_resume.docx"], out_dir=tmp_path / "out", engine=engine)
     assert again[0].status == "skipped"
 
@@ -178,7 +178,7 @@ def test_bare_first_name_on_a_row_follows_that_rows_candidate(tmp_path, engine):
     ws.append(["Name", "Notes"])
     ws.append(["Priya Ramanathan", "Priya was great"])
     ws.append(["Priya Ramanujan", "Priya was great"])  # identical text, so one shared string for both rows
-    ws.append(["Somebody Else", "Priya was great"])  # a row with no linked candidate: ordinary redaction
+    ws.append(["Somebody Else", "Priya was great"])  # a row with no linked candidate: ordinary anonymization
     wb.save(d / "roster.xlsx")
     results = {r.source.rsplit("/", 1)[-1]: r for r in cli.run([d], out_dir=tmp_path / "out", engine=engine)}
     a = number_in(results["Priya_Ramanathan_resume.txt"].output)
@@ -200,7 +200,7 @@ def test_bare_name_in_a_linked_resume_is_that_candidate(tmp_path, engine):
     text = docx_text(results["Xiomara_Quispe_resume.txt"].output)
     n = number_in(results["Xiomara_Quispe_resume.txt"].output)
     assert text.splitlines()[1].startswith(f"[CANDIDATE {n}] led the team")
-    assert "Priya" not in text and "Ramanathan" not in text and text.count(f"[CANDIDATE {n}]") == 2  # the reviewer stays [NAME]
+    assert "Priya" not in text and "Ramanathan" not in text and text.count(f"[CANDIDATE {n}]") == 2  # the reviewer stays [PERSON 1]
 
 
 def make_screen_review(path, rows):
@@ -271,13 +271,57 @@ def test_no_link_leaves_names_as_plain_name(tmp_path, engine):
     make_screen_review(d / "screen.xlsx", ROWS)
     result = run(d, tmp_path, engine, link=False)[0]
     ws = openpyxl.load_workbook(result.output)["Sheet"]
-    assert ws["A2"].value == ws["B2"].value == "[NAME]"
+    assert ws["A2"].value == "[PERSON 1]" and ws["B2"].value == "[PERSON 2]"  # numbered, not [CANDIDATE n]
 
 
-def test_role_columns_redact_names_the_detector_would_miss(tmp_path, engine):
+def test_role_columns_anonymize_names_the_detector_would_miss(tmp_path, engine):
     d = tmp_path / "in"
     d.mkdir()
     make_screen_review(d / "screen.xlsx", [("Zxqv Plmrt", "Wvbn Qtrs", "ok")])
     ws = openpyxl.load_workbook(run(d, tmp_path, engine)[0].output)["Sheet"]
     assert ws["A2"].value.startswith("[CANDIDATE ") and ws["B2"].value == "[RECRUITER 1]"
     assert ws["C2"].value == "ok"
+
+
+# ------------------------------------------------------------------ numbered labels (per file)
+
+from pii_anonymizer.naming import Numberer, value_key
+
+
+def test_same_person_gets_the_same_number_and_new_people_get_the_next():
+    n = Numberer(["Jane Doe", "Jane M. Doe", "John Smith"])
+    assert n.label("NAME", "Jane Doe") == "[PERSON 1]"
+    assert n.label("NAME", "JANE DOE") == "[PERSON 1]"
+    assert n.label("NAME", "Jane M. Doe") == "[PERSON 1]"  # same first and last word
+    assert n.label("NAME", "John Smith") == "[PERSON 2]"
+
+
+def test_lone_first_name_joins_the_only_person_with_that_word_but_not_when_ambiguous():
+    n = Numberer(["Jane Doe", "John Smith", "John Brown"])
+    assert n.label("NAME", "Jane Doe") == "[PERSON 1]"
+    assert n.label("NAME", "Jane") == "[PERSON 1]"
+    assert n.label("NAME", "Smith") == "[PERSON 2]"  # John Smith
+    assert n.label("NAME", "John") == "[PERSON 3]"  # John Smith or John Brown? stays separate
+    assert n.label("NAME", "Brown") == "[PERSON 4]"
+
+
+def test_every_category_is_numbered_on_its_own_and_values_are_matched_loosely():
+    n = Numberer([])
+    assert n.label("EMAIL", "A@B.com") == n.label("EMAIL", "a@b.com ") == "[EMAIL 1]"
+    assert n.label("EMAIL", "c@d.com") == "[EMAIL 2]"
+    assert n.label("PHONE", "(415) 555-0100") == n.label("PHONE", "+1 415.555.0100") == "[PHONE 1]"
+    assert n.label("PHONE", "415 555 0199") == "[PHONE 2]"
+    assert n.label("LINKEDIN", "https://www.linkedin.com/in/jane/") == n.label("LINKEDIN", "linkedin.com/in/jane?x=1") == "[LINKEDIN 1]"
+    assert value_key("NAME", "Jané-Doe") == "jane doe"
+
+
+def test_numbers_restart_in_every_file_and_do_not_leak_across_files(tmp_path, engine):
+    d = tmp_path / "in"
+    d.mkdir()
+    for name, who in (("a.txt", "Maria Garcia"), ("b.txt", "Okafor Chinedu")):
+        (d / name).write_text(f"Contact: {who} at {who.split()[0].lower()}@example.com or call 415-555-0101.\nAgain, {who}.\n")
+    results = run(d, tmp_path, engine, link=False)
+    for r in results:
+        text = docx_text(r.output)
+        assert text.count("[PERSON 1]") == 2 and "[PERSON 2]" not in text
+        assert "[EMAIL 1]" in text and "[PHONE 1]" in text

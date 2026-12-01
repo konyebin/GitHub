@@ -4,8 +4,8 @@ import pymupdf
 import pytest
 
 from conftest import FAKE_PII, docx_text, make_docx, make_pdf, make_pptx
-from pii_redactor.extractors import docx_handler, pdf_handler, pptx_handler, text_handler
-from pii_redactor.extractors.base import candidate_path, is_redacted_output, next_number, used_numbers
+from pii_anonymizer.extractors import docx_handler, pdf_handler, pptx_handler, text_handler
+from pii_anonymizer.extractors.base import candidate_path, is_anonymized_output, next_number, used_numbers
 
 
 def zip_text(path) -> str:
@@ -15,7 +15,7 @@ def zip_text(path) -> str:
 
 def assert_clean(blob: str):
     leaks = [s for s in FAKE_PII if s in blob]
-    assert not leaks, f"PII survived redaction: {leaks}"
+    assert not leaks, f"PII survived anonymization: {leaks}"
 
 
 def test_candidate_naming_fills_gaps_first(tmp_path):
@@ -35,10 +35,10 @@ def test_candidate_naming_fills_gaps_first(tmp_path):
     assert next_number([]) == 1
 
 
-def test_outputs_are_recognised_as_already_redacted(tmp_path):
-    assert is_redacted_output(tmp_path / "candidate7.docx") and is_redacted_output(tmp_path / "Candidate12.PPTX")
-    assert is_redacted_output(tmp_path / "old__.docx")
-    assert not is_redacted_output(tmp_path / "candidates.docx") and not is_redacted_output(tmp_path / "resume.docx")
+def test_outputs_are_recognised_as_already_anonymized(tmp_path):
+    assert is_anonymized_output(tmp_path / "candidate7.docx") and is_anonymized_output(tmp_path / "Candidate12.PPTX")
+    assert is_anonymized_output(tmp_path / "old__.docx")
+    assert not is_anonymized_output(tmp_path / "candidates.docx") and not is_anonymized_output(tmp_path / "resume.docx")
 
 
 def test_docx_roundtrip(tmp_path, engine):
@@ -60,7 +60,7 @@ def test_docx_roundtrip(tmp_path, engine):
 
     out = docx.Document(str(dst))
     text = "\n".join(p.text for p in out.paragraphs)
-    assert "[NAME]" in text and "[EMAIL]" in text and "[PHONE]" in text
+    assert "[PERSON 1]" in text and "[EMAIL 1]" in text and "[PHONE 1]" in text
     assert "quarterly planning" in text  # untouched text survives
     assert out.paragraphs[0].runs[0].bold, "formatting of the first run is kept"
 
@@ -88,7 +88,7 @@ def test_pptx_roundtrip(tmp_path, engine):
     prs = Presentation(str(dst))
     texts = [sh.text_frame.text for sh in prs.slides[0].shapes if sh.has_text_frame]
     joined = "\n".join(texts)
-    assert "[NAME]" in joined and "[PHONE]" in joined and "[EMAIL]" in joined
+    assert "[PERSON 1]" in joined and "[PHONE 1]" in joined and "[EMAIL 1]" in joined
     assert "Quarterly update" in joined
 
 
@@ -101,7 +101,7 @@ def test_pdf_is_converted_to_a_clean_docx(tmp_path, engine):
     assert src.read_bytes() == before
     assert dst.read_bytes()[:2] == b"PK"  # a Word file, not a PDF
     text = docx_text(dst)
-    assert "[NAME]" in text and "[EMAIL]" in text and "[PHONE]" in text
+    assert "[PERSON 1]" in text and "[EMAIL 1]" in text and "[PHONE 1]" in text
     assert "quarterly planning meeting" in text
     assert_clean(text)
     assert_clean(zip_text(dst))  # nothing hidden anywhere in the package
@@ -146,6 +146,6 @@ def test_text_file_is_converted_to_docx(tmp_path, engine):
     src, dst = tmp_path / "n.txt", tmp_path / "n.txt__.docx"
     src.write_bytes(b"Call (555) 010-9999\r\nNo pii here\r\n\r\nMail xq@example.com\r\n")
     findings, _ = text_handler.process(src, dst, engine)
-    assert docx_text(dst) == "Call [PHONE]\nNo pii here\n\nMail [EMAIL]"
+    assert docx_text(dst) == "Call [PHONE 1]\nNo pii here\n\nMail [EMAIL 1]"
     assert [f.location for f in findings] == ["line 1", "line 4"]
     assert_clean(zip_text(dst))

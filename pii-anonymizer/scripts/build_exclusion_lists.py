@@ -1,6 +1,6 @@
 """Build the bundled "not a person" phrase lists (run once, needs internet; the app itself never does).
 
-Writes to src/pii_redactor/data/:
+Writes to src/pii_anonymizer/data/:
   schools.txt  US colleges (IPEDS, public domain) + world universities (Hipo list, MIT)
   brands.txt   company / brand names and aliases from Wikidata (CC0), popular entries only
   places.txt   countries, regions and cities of two or more words (pycountry ISO 3166 + GeoNames cities15000)
@@ -28,8 +28,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parents[1] / "src" / "pii_redactor" / "data"
-UA = "pii-redactor-build/1.0 (one-off local list build)"
+DATA = Path(__file__).resolve().parents[1] / "src" / "pii_anonymizer" / "data"
+UA = "pii-anonymizer-build/1.0 (one-off local list build)"
 HIPO = "https://raw.githubusercontent.com/Hipo/university-domains-list/master/world_universities_and_domains.json"
 IPEDS = "https://nces.ed.gov/ipeds/datacenter/data/HD2023.zip"
 SPARQL = "https://query.wikidata.org/sparql"

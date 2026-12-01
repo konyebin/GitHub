@@ -6,9 +6,9 @@
 text unit -> regex (LINKEDIN, EMAIL, PHONE) -> names (blocked from regex hits) -> merge -> placeholders
 ```
 
-A *unit* is one paragraph, PDF text block, text line, or metadata field. Before redacting a file the engine makes a first
+A *unit* is one paragraph, PDF text block, text line, or metadata field. Before anonymizing a file the engine makes a first
 pass over all units to learn names (from dictionary hits, cue words, email addresses and LinkedIn handles), then a
-second pass redacts, so a surname seen once is removed everywhere in that file.
+second pass anonymizes, so a surname seen once is removed everywhere in that file.
 
 ## Name signals
 
@@ -24,17 +24,17 @@ second pass redacts, so a surname seen once is removed everywhere in that file.
 
 The detector shown for each finding says which signals fired, e.g. `name:chain+dict`.
 
-## Exclusions (what is *not* redacted)
+## Exclusions (what is *not* anonymized)
 
 `policy.py` builds a list of "held" ranges per text unit: user allowlist, bundled phrase lists (`schools.txt`,
 `brands.txt`, `places.txt`, multi-word only), organization shapes (`X University`, `University of X`, `X Inc`, ...),
 short forms of orgs seen earlier in the file, and spaCy ORG/FAC/GPE/LOC/PRODUCT entities that the PERSON model does not
 also claim. Held ranges are passed to `find_names` as `blocked`, so their words are neither detected nor learned.
 
-`Engine._detect` then re-runs `find_names` without the holds to find out what *would* have been redacted; those
+`Engine._detect` then re-runs `find_names` without the holds to find out what *would* have been anonymized; those
 spans are returned as `Omission`s and appear on screen as status `kept` with a reason (`school-list`, `brand-list`,
 `place-list`, `org-pattern`, `ner-organization`, `allowlist`). Spans with a `cue`, or (for the model-only veto) a
-`dict`/`known` signal, are restored. Session-only "redact" choices beat every hold.
+`dict`/`known` signal, are restored. Session-only "anonymize" choices beat every hold.
 
 ## Stop lists
 

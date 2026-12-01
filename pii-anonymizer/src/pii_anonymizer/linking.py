@@ -2,10 +2,10 @@
 
 Within one run (or one GUI session) a resume and a spreadsheet that contain exactly the same person name are given the
 same number: the resume is saved as ``candidateN.<ext>`` and that name becomes ``[CANDIDATE N]`` in the resume text and
-in the spreadsheet, so the redacted files can still be lined up with each other.
+in the spreadsheet, so the anonymized files can still be lined up with each other.
 
 The name -> number table lives in this object, in memory only. It is never written to disk or logged, and it is gone when
-the run ends (CLI) or the session is cleared (GUI). Only the number survives, inside the redacted files.
+the run ends (CLI) or the session is cleared (GUI). Only the number survives, inside the anonymized files.
 
 Matching is deliberately strict ("exact same format"): the same words in the same order, ignoring case, accents and
 separators (``Jane_Doe.pdf`` == ``Jane Doe``; ``Doe, Jane`` and ``Jane M. Doe`` are different). At least two words are
@@ -91,7 +91,7 @@ class CandidateLinker:
             findings, _notes = handler.process(src, None, engine)
         except Exception:  # an unreadable file is reported by the real run; it just links nothing here
             return []
-        return [f for f in findings if f.category == NAME and f.status == "redacted"]
+        return [f for f in findings if f.category == NAME and f.status == "anonymized"]
 
     @classmethod
     def _sheet_names(cls, src: Path, engine) -> set[str]:

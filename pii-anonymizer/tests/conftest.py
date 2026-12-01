@@ -1,10 +1,10 @@
-"""Shared fixtures. All PII below is fake and exists only to test redaction."""
+"""Shared fixtures. All PII below is fake and exists only to test anonymization."""
 
 from __future__ import annotations
 
 import pytest
 
-# Strings that must never survive redaction (fake data).
+# Strings that must never survive anonymization (fake data).
 FAKE_PII = [
     "Xiomara",
     "Quispe",
@@ -20,16 +20,16 @@ FAKE_PII = [
 
 @pytest.fixture(autouse=True)
 def isolated_rules(tmp_path, monkeypatch):
-    """Never touch the real rules file or the real "redacted files" folder during tests."""
-    monkeypatch.setenv("PII_REDACTOR_RULES", str(tmp_path / "rules" / "allowlist.txt"))
-    monkeypatch.setenv("PII_REDACTOR_OUT", str(tmp_path / "redacted files"))  # never write into the real folder
-    monkeypatch.setenv("PII_REDACTOR_ENV", str(tmp_path / "no-settings.env"))  # ignore the real .env
-    monkeypatch.delenv("PII_REDACTOR_INPUT", raising=False)
+    """Never touch the real rules file or the real "anonymized files" folder during tests."""
+    monkeypatch.setenv("PII_ANONYMIZER_RULES", str(tmp_path / "rules" / "allowlist.txt"))
+    monkeypatch.setenv("PII_ANONYMIZER_OUT", str(tmp_path / "anonymized files"))  # never write into the real folder
+    monkeypatch.setenv("PII_ANONYMIZER_ENV", str(tmp_path / "no-settings.env"))  # ignore the real .env
+    monkeypatch.delenv("PII_ANONYMIZER_INPUT", raising=False)
 
 
 @pytest.fixture(scope="session")
 def engine():
-    from pii_redactor.engine import Engine
+    from pii_anonymizer.engine import Engine
 
     return Engine(use_ner=True)
 

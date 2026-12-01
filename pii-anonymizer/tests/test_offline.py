@@ -1,11 +1,11 @@
-"""The redactor must work with no network at all: any socket use fails the test."""
+"""The anonymizer must work with no network at all: any socket use fails the test."""
 
 import socket
 
 import pytest
 
 from conftest import make_docx, make_pdf, make_pptx
-from pii_redactor import cli
+from pii_anonymizer import cli
 
 
 def test_full_run_uses_no_network(tmp_path, monkeypatch):
@@ -21,4 +21,4 @@ def test_full_run_uses_no_network(tmp_path, monkeypatch):
     make_pdf(tmp_path / "c.pdf")
     rc = cli.main([str(tmp_path), "-q"])
     assert rc == 0
-    assert sorted(p.name for p in (tmp_path / "redacted files").iterdir()) == ["candidate1.docx", "candidate2.pptx", "candidate3.docx"]
+    assert sorted(p.name for p in (tmp_path / "anonymized files").iterdir()) == ["candidate1.docx", "candidate2.pptx", "candidate3.docx"]

@@ -28,7 +28,7 @@ from ..extractors import registry
 from ..paths import default_input_dir, default_output_dir, open_in_file_manager
 from ..models import PLACEHOLDERS
 from ..extractors.dedupe import find_duplicate
-from ..extractors.base import candidate_name, next_number, number_of, redacted_path, used_numbers, uses_redacted_name
+from ..extractors.base import candidate_name, next_number, number_of, anonymized_path, used_numbers, uses_anonymized_name
 from ..linking import CandidateLinker
 from ..policy import REASON_TEXT, Policy, default_rules_path, phrase_key, save_rules
 from ..report import FileResult
@@ -59,7 +59,7 @@ class Job:
     root: Path
     entries: list[Entry] = field(default_factory=list)
     used_names: set[str] = field(default_factory=set)
-    rules: dict[str, tuple[str, str, str]] = field(default_factory=dict)  # key -> (phrase, "allow"|"redact", category)
+    rules: dict[str, tuple[str, str, str]] = field(default_factory=dict)  # key -> (phrase, "allow"|"anonymize", category)
     # In-memory only, gone with the session: which resume and spreadsheet share a candidate (see ``linking``).
     linker: CandidateLinker = field(default_factory=CandidateLinker)
     link_cache: dict[Path, set[str]] = field(default_factory=dict)
@@ -74,7 +74,7 @@ class Job:
         return self.root / "out"
 
 
-TEMP_PREFIX = "pii-redactor-"
+TEMP_PREFIX = "pii-anonymizer-"
 
 
 def purge_stale_sessions() -> None:
@@ -198,7 +198,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
     def job_policy(job: Job) -> Policy:
         """Rules file (re-read each time, so edits apply) plus this session's decisions."""
         allow = [p for p, action, _c in job.rules.values() if action == "allow"]
-        force = [(p, c) for p, action, c in job.rules.values() if action == "redact"]
+        force = [(p, c) for p, action, c in job.rules.values() if action == "anonymize"]
         return Policy.load().derive(allow=allow, force=force)
 
     def release(job: Job, entry: Entry) -> None:
@@ -209,25 +209,25 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
             entry.assigned = None
 
     def process_entry(job: Job, entry: Entry) -> None:
-        """Run one file and save the result as candidateN in the redacted files folder.
+        """Run one file and save the result as candidateN in the anonymized files folder.
 
         Everything happens under one lock so two uploads can never be handed the same number. Nothing is
         remembered about a file's number: a re-run takes back its own earlier copy and the number is chosen again from
-        the file names in the saved folder (a workbook keeps its ``redacted_<name>`` name).
+        the file names in the saved folder (a workbook keeps its ``anonymized_<name>`` name).
         """
 
         def namer(_src: Path, ext: str) -> Path:
-            if uses_redacted_name(ext):  # a workbook: redacted_<its own name>, kept across re-runs
-                if not entry.assigned or not entry.assigned.lower().endswith(ext.lower()) or not entry.assigned.startswith("redacted_"):
+            if uses_anonymized_name(ext):  # a workbook: anonymized_<its own name>, kept across re-runs
+                if not entry.assigned or not entry.assigned.lower().endswith(ext.lower()) or not entry.assigned.startswith("anonymized_"):
                     others = {e.assigned.lower() for e in job.entries if e is not entry and e.assigned}
-                    entry.assigned = redacted_path(saved_dir, entry.src_path, ext, others).name
+                    entry.assigned = anonymized_path(saved_dir, entry.src_path, ext, others).name
                 return job.out_dir / entry.assigned
             # the number comes from the file names in the saved folder right now (plus the numbers a link has reserved)
             entry.assigned = candidate_name(next_number(used_numbers(saved_dir) | job.linker.reserved_numbers), ext)
             return job.out_dir / entry.assigned
 
         with process_lock:
-            if entry.assigned and not uses_redacted_name(Path(entry.assigned).suffix):
+            if entry.assigned and not uses_anonymized_name(Path(entry.assigned).suffix):
                 release(job, entry)  # a numbered copy is chosen again from the folder's file names, never from memory
             elif entry.assigned and not (saved_dir / entry.assigned).exists():
                 entry.assigned = None  # a workbook whose saved copy was deleted: nothing to replace
@@ -240,7 +240,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
             entry.out_path = Path(entry.result.output) if entry.result.output and Path(entry.result.output).exists() else None
             if entry.out_path:
                 saved_dir.mkdir(parents=True, exist_ok=True)
-                if previous is None and not uses_redacted_name(entry.out_path.suffix) and job.linker.number_for_file(entry.src_path) is None:
+                if previous is None and not uses_anonymized_name(entry.out_path.suffix) and job.linker.number_for_file(entry.src_path) is None:
                     twin = find_duplicate(entry.out_path, saved_dir, exclude={entry.out_path.name})
                     if twin is not None:  # the same document as an earlier one: take over its number and replace it
                         renamed = job.out_dir / twin.name
@@ -262,7 +262,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
     def relink(job: Job) -> bool:
         """Recompute which resumes and spreadsheets of this session share a candidate. In memory only. True if it changed."""
         files = [e.src_path for e in job.entries if e.src_path is not None and e.src_path.exists() and registry.handler_for(e.src_path.suffix)]
-        mine = {n for e in job.entries if e.assigned and not uses_redacted_name(Path(e.assigned).suffix)
+        mine = {n for e in job.entries if e.assigned and not uses_anonymized_name(Path(e.assigned).suffix)
                 and (n := number_of(Path(e.assigned))) is not None}  # copies this session saved: about to be replaced
         new = CandidateLinker()
         with process_lock:  # detection uses the spaCy pipeline
@@ -273,13 +273,13 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
         return changed
 
     def rerunnable(e: Entry) -> bool:
-        return e.src_path is not None and e.src_path.exists() and e.result.status in ("redacted", "clean")
+        return e.src_path is not None and e.src_path.exists() and e.result.status in ("anonymized", "clean")
 
     def rerun(job: Job, first: Entry | None = None) -> int:
         """Redo every processed file (a link or a rule changed what they should look like); ``first`` is always run."""
         todo = [e for e in job.entries if e is first or rerunnable(e)]
         for e in todo:  # take back this session's own numbered copies first, so no new file lands on an old one
-            if e.assigned and not uses_redacted_name(Path(e.assigned).suffix):
+            if e.assigned and not uses_anonymized_name(Path(e.assigned).suffix):
                 release(job, e)
         for e in todo:
             process_entry(job, e)
@@ -295,7 +295,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
         Returns the entry and ``"new"``, ``"updated"`` or ``"unchanged"``.
         """
         same_name = [e for e in job.entries if e.name.lower() == name.lower() and e.src_path is not None]
-        existing = next(iter(same_name), None) if uses_redacted_name("." + name.rpartition(".")[2]) else None
+        existing = next(iter(same_name), None) if uses_anonymized_name("." + name.rpartition(".")[2]) else None
         if existing is None and same_name:  # not a workbook: only a byte-identical file is "the same file again"
             probe = same_name[0].src_path.with_name(f".new-{same_name[0].src_path.name}")
             store(probe)
@@ -411,12 +411,12 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
 
     @app.post("/api/jobs/<job_id>/from-input-folder")
     def from_input_folder(job_id: str):
-        """Redact every supported file in the configured input folder (the path comes from the settings file,
+        """Anonymize every supported file in the configured input folder (the path comes from the settings file,
         never from the browser). Files already inside the output folder are skipped."""
         job = get_job(job_id)
         source = default_input_dir()
         if source is None:
-            abort(400, "PII_REDACTOR_INPUT is not set in the settings file")
+            abort(400, "PII_ANONYMIZER_INPUT is not set in the settings file")
         if not source.is_dir():
             abort(400, f"input folder not found: {source}")
         found, skipped = discover([source], skip_dir=saved_dir)
@@ -435,9 +435,9 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
 
     @app.post("/api/jobs/<job_id>/rules")
     def add_rules(job_id: str):
-        """Save decisions. Body: ``{"rules": [{"phrase", "action": "allow"|"redact", "category"}, ...]}``.
+        """Save decisions. Body: ``{"rules": [{"phrase", "action": "allow"|"anonymize", "category"}, ...]}``.
 
-        ``allow`` = never redact this text: it is added to the allowlist file. ``redact`` = redact it: this applies to
+        ``allow`` = never anonymize this text: it is added to the allowlist file. ``anonymize`` = anonymize it: this applies to
         this session only and is never written anywhere (an allowlist entry for it is removed). Every file is re-run
         once, so choosing many items costs the same as choosing one. With ``"rerun": false`` the files are not re-run
         here: the response lists them (``pending_files``) and the page re-runs them one at a time through
@@ -456,7 +456,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
                 abort(400, "invalid rules")
             phrase = " ".join(str(item.get("phrase", "")).split())
             action, category = item.get("action"), item.get("category", "NAME")
-            if not phrase or len(phrase) > 200 or not phrase_key(phrase) or action not in ("allow", "redact") or category not in PLACEHOLDERS:
+            if not phrase or len(phrase) > 200 or not phrase_key(phrase) or action not in ("allow", "anonymize") or category not in PLACEHOLDERS:
                 abort(400, "invalid rule")
             rules.append((phrase, action, category))
         saved = False
@@ -475,7 +475,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
         return jsonify(
             job=job.id, saved=saved, count=len(rules), allowed=sum(1 for r in rules if r[1] == "allow"),
             pending_files=[e.id for e in job.entries if rerunnable(e)] if defer else [],
-            session_only=sum(1 for r in rules if r[1] == "redact"), updated=updated, rules_file=str(default_rules_path()),
+            session_only=sum(1 for r in rules if r[1] == "anonymize"), updated=updated, rules_file=str(default_rules_path()),
             saved_dir=str(saved_dir), files=[entry_json(job, e) for e in job.entries],
         )
 
@@ -493,7 +493,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
 
     @app.post("/api/open-folder")
     def open_folder():
-        """Show the redacted files folder in Finder / Explorer (the path is fixed server-side, never from the browser)."""
+        """Show the anonymized files folder in Finder / Explorer (the path is fixed server-side, never from the browser)."""
         opener(saved_dir)
         return jsonify(ok=True, path=str(saved_dir))
 
@@ -527,7 +527,7 @@ def create_app(engine: Engine | None = None, save_dir: Path | None = None, opene
                     seen.add(e.output_name)
                     z.write(e.out_path, e.output_name)
         buf.seek(0)
-        return send_file(buf, as_attachment=True, download_name="redacted-files.zip", mimetype="application/zip")
+        return send_file(buf, as_attachment=True, download_name="anonymized-files.zip", mimetype="application/zip")
 
     @app.delete("/api/jobs/<job_id>")
     @app.post("/api/jobs/<job_id>/discard")  # used by navigator.sendBeacon when the tab closes or reloads

@@ -41,7 +41,7 @@ def merge_spans(spans: Iterable[Span]) -> list[Span]:
     return sorted(accepted, key=lambda s: s.start)
 
 
-def redact_text(text: str, spans: list[Span]) -> str:
+def anonymize_text(text: str, spans: list[Span]) -> str:
     for sp in sorted(spans, key=lambda s: s.start, reverse=True):
         text = text[: sp.start] + sp.placeholder + text[sp.end:]
     return text
@@ -177,7 +177,7 @@ class Engine:
         return self._detect(text, ctx or Context(), None)[0]
 
     def detect_full(self, text: str, ctx: Context | None = None) -> tuple[list[Span], list[Omission]]:
-        """Spans to redact plus the things deliberately left alone (and why)."""
+        """Spans to anonymize plus the things deliberately left alone (and why)."""
         return self._detect(text, ctx or Context(), None)
 
     def _detect(self, text: str, ctx: Context, trace: list | None) -> tuple[list[Span], list[Omission]]:
@@ -199,7 +199,7 @@ class Engine:
             for a, b, label in other or []:
                 if not any(a < y and x < b for x, y, _m in ner_ranges):  # the model also says "person": keep going
                     vetoes.append((a, b, pol.NER_PLACE if label in PLACE_LABELS else pol.NER_ORG))
-        # an explicit "always redact" phrase beats every exclusion and the allowlist
+        # an explicit "always anonymize" phrase beats every exclusion and the allowlist
         vetoes = [v for v in vetoes if not any(v[0] < f[1] and f[0] < v[1] for f in force)]
         allow = [r for r in scan.allow if not any(r[0] < f[1] and f[0] < r[1] for f in force)]
 
@@ -221,7 +221,7 @@ class Engine:
 
         name_spans = run_names(pattern_ranges + [(a, b) for a, b, _ in held], trace)
         if held:
-            # What would have been redacted without the exclusions? Report it as "kept" so the user can overrule.
+            # What would have been anonymized without the exclusions? Report it as "kept" so the user can overrule.
             for sp in run_names(pattern_ranges, None):
                 hits = [h for h in held if sp.start < h[1] and h[0] < sp.end]
                 if not hits:
@@ -249,5 +249,5 @@ class Engine:
         forced = [Span(a, b, cat, "forced") for a, b, cat in force]
         return self.relabel(text, merge_spans(kept_patterns + name_spans + forced)), omitted
 
-    def redact(self, text: str, ctx: Context | None = None) -> str:
-        return redact_text(text, self.detect(text, ctx))
+    def anonymize(self, text: str, ctx: Context | None = None) -> str:
+        return anonymize_text(text, self.detect(text, ctx))

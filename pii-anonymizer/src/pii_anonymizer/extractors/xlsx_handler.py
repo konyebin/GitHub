@@ -3,7 +3,7 @@ text, comments and notes, headers/footers, hyperlinks, sheet names, tables, pivo
 document properties.
 
 The workbook is edited at the zip/XML level (no spreadsheet library), so formatting, formulas, charts, pivots and
-everything else that is not redacted come through byte for byte.
+everything else that is not anonymized come through byte for byte.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ class NumberCell(Cell):
 
 
 class FormulaBox:
-    """A formula split into string literals (redactable) and everything else (never touched, so it stays valid)."""
+    """A formula split into string literals (anonymizeable) and everything else (never touched, so it stays valid)."""
 
     def __init__(self, element):
         self.el = element
@@ -149,7 +149,7 @@ class SheetName(Cell):
     """A sheet's tab name. Renaming keeps names legal (<= 31 characters, no ``[]:*?/\\``) and unique, and every
     formula, defined name, chart and pivot that points at the old name is updated."""
 
-    url = True  # placeholders without brackets: REDACTED-NAME
+    url = True  # placeholders without brackets: ANONYMIZED-NAME
 
     def __init__(self, element, in_use: dict[str, str], renames: dict[str, str], dirty, part):
         super().__init__("sheet name", dirty, part)
@@ -158,7 +158,7 @@ class SheetName(Cell):
 
     def apply(self, spans: list[Span]) -> None:
         new = replace_in_segments([self.text], [True], spans, self.placeholder_for)[0]
-        new = _SHEET_BAD.sub("", new).strip("'")[:31] or "REDACTED"
+        new = _SHEET_BAD.sub("", new).strip("'")[:31] or "ANONYMIZED"
         self.in_use.pop(self.text.lower(), None)
         base, n = new, 1
         while new.lower() in self.in_use:
@@ -370,7 +370,7 @@ def collect(wb: Workbook, linker=None) -> tuple[list[Unit], dict]:
 
     # --- sheets -------------------------------------------------------------
     shared_refs: dict[int, list[str]] = {}
-    forced_sst: set[int] = set()  # shared strings that sit in a candidate/recruiter column: redacted whole, as a name
+    forced_sst: set[int] = set()  # shared strings that sit in a candidate/recruiter column: anonymized whole, as a name
     side_label: dict[str, str] = {}  # comments / drawings / tables part -> "<sheet>"
     link_cells: dict[str, dict[str, str]] = {}  # sheet part -> {relationship id: cell ref}
     for part, sheet in sheet_files.items():
@@ -401,7 +401,7 @@ def collect(wb: Workbook, linker=None) -> tuple[list[Unit], dict]:
                 forced_sst.add(int(v.text.strip()))  # the shared string is a name in a candidate/recruiter column
             if owner is not None and ctype == "s" and v is not None and (v.text or "").strip().isdigit():
                 # A shared string is one entry for every cell that uses it, but "Jane" means a different candidate on
-                # each row: give this cell its own copy of the text so it can be redacted for this row alone.
+                # each row: give this cell its own copy of the text so it can be anonymized for this row alone.
                 i = int(v.text.strip())
                 if i < len(sst_items) and _word_in(sst_texts[i], linker.parts_of(owner)):
                     c.remove(v)

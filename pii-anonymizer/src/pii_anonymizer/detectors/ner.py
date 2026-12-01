@@ -22,7 +22,7 @@ def clean_for_model(line: str) -> str:
     """Blank out bullets, zero-width characters and other symbols (same length, so offsets stay valid).
 
     PDFs put "\u25cf\u200b" in front of every bullet; to the models that glyph plus the first word looks like a
-    name, and two models agreeing on it used to get "Uncovered" and "Consistently" redacted.
+    name, and two models agreeing on it used to get "Uncovered" and "Consistently" anonymized.
     """
     if line.isascii():
         return line
@@ -35,7 +35,7 @@ class NerBackend:
         try:
             import spacy
         except ImportError:  # pragma: no cover
-            print("pii-redactor: spaCy not installed; name detection falls back to dictionary only.", file=sys.stderr)
+            print("pii-anonymizer: spaCy not installed; name detection falls back to dictionary only.", file=sys.stderr)
             return
         for name in model_names:
             try:
@@ -44,7 +44,7 @@ class NerBackend:
                     disable=["tagger", "parser", "attribute_ruler", "lemmatizer", "senter", "morphologizer"],
                 )
             except Exception as exc:  # model missing or incompatible
-                print(f"pii-redactor: could not load spaCy model '{name}' ({exc.__class__.__name__}); skipping.", file=sys.stderr)
+                print(f"pii-anonymizer: could not load spaCy model '{name}' ({exc.__class__.__name__}); skipping.", file=sys.stderr)
                 continue
             nlp.max_length = _MAX_LENGTH
             self._pipelines.append(nlp)

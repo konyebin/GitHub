@@ -1,8 +1,8 @@
-"""PDF handler: converts a text-based PDF to a clean, redacted ``.docx``.
+"""PDF handler: converts a text-based PDF to a clean, anonymized ``.docx``.
 
 Text is pulled out of each page (reading order, one paragraph per text block), PII is replaced with its type
 (``[NAME]``, ``[EMAIL]`` ...) and a new Word file is written from scratch. The PDF itself is never edited, so there
-is nothing to un-redact: images, links, annotations, form fields, bookmarks and metadata are simply not carried over.
+is nothing to un-anonymize: images, links, annotations, form fields, bookmarks and metadata are simply not carried over.
 Layout is simplified (paragraphs only). Scanned/image-only pages have no text and are reported (no OCR).
 """
 
@@ -81,7 +81,7 @@ def process(src: Path, dst: Path | None, engine: Engine) -> tuple[list[Finding],
     if embedded:
         notes.append(f"{embedded} embedded file(s) were not scanned or copied")
     dropped = [f"{n} {what}" for n, what in ((images, "image(s)"), (links, "link(s)"), (extras, "annotation(s)/form field(s)")) if n]
-    notes.append("converted to .docx as plain redacted text" + (f"; not carried over: {', '.join(dropped)}" if dropped else ""))
+    notes.append("converted to .docx as plain anonymized text" + (f"; not carried over: {', '.join(dropped)}" if dropped else ""))
     if dst is not None:
         write_docx(dst, paras)
     return findings, notes

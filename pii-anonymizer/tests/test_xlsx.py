@@ -2,47 +2,47 @@ import openpyxl
 import pytest
 
 from conftest import FAKE_PII, make_xlsx, xlsx_all_text
-from pii_redactor import cli
+from pii_anonymizer import cli
 
 
 @pytest.fixture
-def redacted(tmp_path, engine, monkeypatch):
+def anonymized(tmp_path, engine, monkeypatch):
     src = tmp_path / "in" / "roster.xlsx"
     src.parent.mkdir()
     make_xlsx(src)
     monkeypatch.setattr(cli, "Engine", lambda **kw: engine)
     results = cli.run([src], out_dir=tmp_path / "out", engine=engine)
-    assert results[0].status == "redacted", results[0].notes
+    assert results[0].status == "anonymized", results[0].notes
     return src, results[0]
 
 
-def test_xlsx_is_saved_as_redacted_name_xlsx(redacted, tmp_path):
-    _src, result = redacted
-    assert result.output.endswith("/redacted_roster.xlsx")  # workbooks keep their name behind "redacted_", no candidate number
+def test_xlsx_is_saved_as_anonymized_name_xlsx(anonymized, tmp_path):
+    _src, result = anonymized
+    assert result.output.endswith("/anonymized_roster.xlsx")  # workbooks keep their name behind "anonymized_", no candidate number
     openpyxl.load_workbook(result.output)  # still a valid workbook
 
 
-def test_no_pii_survives_anywhere_in_the_package(redacted):
-    _src, result = redacted
+def test_no_pii_survives_anywhere_in_the_package(anonymized):
+    _src, result = anonymized
     text = xlsx_all_text(result.output)
     for needle in FAKE_PII:
         assert needle not in text, needle
 
 
-def test_all_sheets_including_hidden_are_redacted_and_structure_kept(redacted):
-    _src, result = redacted
+def test_all_sheets_including_hidden_are_anonymized_and_structure_kept(anonymized):
+    _src, result = anonymized
     wb = openpyxl.load_workbook(result.output)
     assert len(wb.sheetnames) == 4 and "Roster" in wb.sheetnames and "Summary" in wb.sheetnames
     assert wb["Hidden"].sheet_state == "hidden"
-    assert "[NAME]" in wb["Roster"]["A2"].value and wb["Roster"]["B2"].value == "[EMAIL]"
-    assert wb["Roster"]["C2"].value == "[PHONE]"  # a phone typed as a number
-    assert wb["Roster"]["C3"].value == "[PHONE]"
-    assert "[EMAIL]" in wb["Hidden"]["A1"].value and "[NAME]" in wb["Hidden"]["A1"].value
+    assert "[PERSON 1]" in wb["Roster"]["A2"].value and wb["Roster"]["B2"].value == "[EMAIL 1]"
+    assert wb["Roster"]["C2"].value == "[PHONE 1]"  # a phone typed as a number
+    assert wb["Roster"]["C3"].value == "[PHONE 1]"
+    assert "[EMAIL 1]" in wb["Hidden"]["A1"].value and "[PERSON " in wb["Hidden"]["A1"].value
     assert wb["Roster"]["A1"].value == "Name" and wb["Summary"]["B1"].value == 2  # untouched
 
 
-def test_formulas_stay_valid_and_follow_renamed_sheets(redacted):
-    _src, result = redacted
+def test_formulas_stay_valid_and_follow_renamed_sheets(anonymized):
+    _src, result = anonymized
     wb = openpyxl.load_workbook(result.output)
     assert wb["Roster"]["E3"].value == "=SUM(1,2)"
     assert "Xiomara" not in wb["Roster"]["E2"].value and wb["Roster"]["E2"].value.startswith('="Hello "')
@@ -53,8 +53,8 @@ def test_formulas_stay_valid_and_follow_renamed_sheets(redacted):
     assert wb.defined_names["tab"].attr_text == f"'{renamed}'!$A$1"
 
 
-def test_comments_headers_links_and_properties(redacted):
-    _src, result = redacted
+def test_comments_headers_links_and_properties(anonymized):
+    _src, result = anonymized
     wb = openpyxl.load_workbook(result.output)
     assert "Priya" not in wb["Roster"]["D2"].comment.text and wb["Roster"]["D2"].comment.author != "Olusegun Adeyemi"
     assert wb["Roster"]["B3"].hyperlink is None or "xq@example.com" not in wb["Roster"]["B3"].hyperlink.target
@@ -62,8 +62,8 @@ def test_comments_headers_links_and_properties(redacted):
     assert "Adeyemi" not in (wb.properties.creator or "") and "Xiomara" not in (wb.properties.title or "")
 
 
-def test_report_names_sheet_and_cell(redacted):
-    _src, result = redacted
+def test_report_names_sheet_and_cell(anonymized):
+    _src, result = anonymized
     where = {f.location for f in result.findings}
     assert any(w.startswith("Roster!B2") for w in where)
     assert any(w.startswith("Hidden!A1") for w in where)
@@ -95,29 +95,29 @@ def test_workbook_names_are_prefixed_and_unique(tmp_path, engine):
     results = cli.run([d], out_dir=tmp_path / "out", engine=engine)
     names = sorted(p.name for p in (tmp_path / "out").iterdir())
     assert names == [
-        "redacted_FY27Q3_AMER_ASE_Scores_TEST_DATA (2).xlsx",
-        "redacted_FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx",
+        "anonymized_FY27Q3_AMER_ASE_Scores_TEST_DATA (2).xlsx",
+        "anonymized_FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx",
     ]
-    # the source is updated under the same name and run again: its redacted copy is replaced, not numbered
+    # the source is updated under the same name and run again: its anonymized copy is replaced, not numbered
     cli.run([d / "q3"], out_dir=tmp_path / "out", engine=engine)
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == names
-    # a redacted workbook is never redacted again
-    again = cli.run([tmp_path / "out" / "redacted_FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx"], out_dir=tmp_path / "out", engine=engine)
+    # an anonymized workbook is never anonymized again
+    again = cli.run([tmp_path / "out" / "anonymized_FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx"], out_dir=tmp_path / "out", engine=engine)
     assert again[0].status == "skipped"
 
 
-def test_updated_workbook_replaces_its_redacted_copy(tmp_path, engine):
+def test_updated_workbook_replaces_its_anonymized_copy(tmp_path, engine):
     src = tmp_path / "in" / "scores.xlsx"
     src.parent.mkdir()
     make_xlsx(src)
     out = tmp_path / "out"
     cli.run([src], out_dir=out, engine=engine)
-    first = (out / "redacted_scores.xlsx").read_bytes()
+    first = (out / "anonymized_scores.xlsx").read_bytes()
     wb = openpyxl.load_workbook(src)  # the owner adds a row to the same file
     wb.worksheets[0]["A30"] = "Follow-up scheduled, reach fake.person@example.test"
     wb.save(src)
     result = cli.run([src], out_dir=out, engine=engine)[0]
-    assert [p.name for p in out.iterdir()] == ["redacted_scores.xlsx"]
-    assert (out / "redacted_scores.xlsx").read_bytes() != first
+    assert [p.name for p in out.iterdir()] == ["anonymized_scores.xlsx"]
+    assert (out / "anonymized_scores.xlsx").read_bytes() != first
     text = xlsx_all_text(result.output)
-    assert "fake.person@example.test" not in text and "[EMAIL]" in text
+    assert "fake.person@example.test" not in text and "[EMAIL 1]" in text

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from conftest import make_docx, make_pdf, make_pptx
-from pii_redactor import cli
+from pii_anonymizer import cli
 
 
 def digest(p):
@@ -34,7 +34,7 @@ def test_cli_end_to_end(folder, tmp_path, capsys, engine, monkeypatch):
 
     assert rc == 0
     # candidate1, candidate2, ...; Word/PowerPoint keep their type, PDF and text become .docx
-    saved = tmp_path / "redacted files"
+    saved = tmp_path / "anonymized files"
     names = sorted(p.name for p in saved.iterdir())
     assert names == ["candidate1.pptx", "candidate2.docx", "candidate3.docx", "candidate4.docx"]
     assert not any(p.name.startswith("candidate") for p in folder.iterdir())
@@ -44,10 +44,10 @@ def test_cli_end_to_end(folder, tmp_path, capsys, engine, monkeypatch):
     assert "[EMAIL]" in out and "resume.docx" in out
     assert "xq@example.com" not in out and "Xiomara" not in out
     assert "legacy.ppt" in out and "convert to .pptx" in out
-    # and nothing is logged to disk: the only new files are the redacted copies
+    # and nothing is logged to disk: the only new files are the anonymized copies
     assert {p for p in tmp_path.rglob("*")} - before_files == {saved, *saved.iterdir()}
 
-    # redacting the saved folder again is a no-op: its files are never redacted twice
+    # anonymizing the saved folder again is a no-op: its files are never anonymized twice
     before = {p.name for p in saved.iterdir()}
     cli.main([str(saved), "-q"])
     assert {p.name for p in saved.iterdir()} == before
@@ -64,7 +64,7 @@ def test_cli_end_to_end(folder, tmp_path, capsys, engine, monkeypatch):
 def test_cli_in_place_saves_next_to_original(folder, tmp_path, engine, monkeypatch):
     monkeypatch.setattr(cli, "Engine", lambda **kw: engine)
     cli.main([str(folder / "plain.txt"), "--in-place"])
-    assert (folder / "candidate1.docx").exists() and not (tmp_path / "redacted files").exists()
+    assert (folder / "candidate1.docx").exists() and not (tmp_path / "anonymized files").exists()
 
 
 def test_cli_dry_run_and_show_values(folder, tmp_path, capsys, engine, monkeypatch):
@@ -72,13 +72,13 @@ def test_cli_dry_run_and_show_values(folder, tmp_path, capsys, engine, monkeypat
     monkeypatch.chdir(tmp_path)
     cli.main([str(folder / "plain.txt"), "--dry-run"])
     out = capsys.readouterr().out
-    assert not (folder / "candidate1.docx").exists() and not (tmp_path / "redacted files").exists()
-    assert "[EMAIL]" in out and "xq@example.com" not in out and not list(tmp_path.glob("redaction_report*"))
+    assert not (folder / "candidate1.docx").exists() and not (tmp_path / "anonymized files").exists()
+    assert "[EMAIL]" in out and "xq@example.com" not in out and not list(tmp_path.glob("anonymization_report*"))
     cli.main([str(folder / "plain.txt"), "--dry-run", "--show-values"])  # explicit opt-in prints the value
     assert "xq@example.com" in capsys.readouterr().out
 
 
-def test_cli_output_dir_and_explicit_redacted_input(folder, tmp_path, engine, monkeypatch, capsys):
+def test_cli_output_dir_and_explicit_anonymized_input(folder, tmp_path, engine, monkeypatch, capsys):
     monkeypatch.setattr(cli, "Engine", lambda **kw: engine)
     out_dir = tmp_path / "elsewhere"
     cli.main([str(folder / "plain.txt"), "-o", str(out_dir)])
@@ -94,10 +94,10 @@ def test_cli_corrupt_file_does_not_stop_batch(tmp_path, engine, monkeypatch, cap
     rc = cli.main([str(tmp_path)])
     out = capsys.readouterr().out
     assert rc == 1 and "ERROR" in out
-    saved = tmp_path / "redacted files"
+    saved = tmp_path / "anonymized files"
     from conftest import docx_text
 
-    assert docx_text(saved / "candidate1.docx") == "call [PHONE]"
+    assert docx_text(saved / "candidate1.docx") == "call [PHONE 1]"
     assert [p.name for p in saved.iterdir()] == ["candidate1.docx"]  # the failed file did not use up a number
 
 
@@ -106,8 +106,8 @@ def test_cli_open_flag_opens_the_output_folder(folder, tmp_path, engine, monkeyp
     opened = []
     monkeypatch.setattr(cli, "open_in_file_manager", opened.append)
     cli.main([str(folder / "plain.txt"), "--open"])
-    assert opened == [tmp_path / "redacted files"]
-    assert f"redacted copies saved in: {tmp_path / 'redacted files'}" in capsys.readouterr().out
+    assert opened == [tmp_path / "anonymized files"]
+    assert f"anonymized copies saved in: {tmp_path / 'anonymized files'}" in capsys.readouterr().out
 
 
 def test_same_name_files_get_separate_numbers_and_gaps_are_refilled(tmp_path, engine, monkeypatch):
@@ -115,7 +115,7 @@ def test_same_name_files_get_separate_numbers_and_gaps_are_refilled(tmp_path, en
     make_docx(tmp_path / "resume.docx")
     make_pdf(tmp_path / "resume.pdf")
     cli.main([str(tmp_path / "resume.docx"), str(tmp_path / "resume.pdf")])
-    saved = tmp_path / "redacted files"
+    saved = tmp_path / "anonymized files"
     assert sorted(p.name for p in saved.iterdir()) == ["candidate1.docx", "candidate2.docx"]
 
     (saved / "candidate1.docx").unlink()  # delete a number: the next new file takes it
@@ -139,31 +139,31 @@ def test_cli_links_resume_to_spreadsheet_and_no_link_turns_it_off(tmp_path, engi
 
     assert cli.main([str(d), "-q"]) == 0
     out = capsys.readouterr().out
-    sheet = tmp_path / "redacted files" / "redacted_roster.xlsx"
-    assert not list((tmp_path / "redacted files").glob("candidate*.xlsx"))
-    resume = next((tmp_path / "redacted files").glob("candidate*.docx"))
+    sheet = tmp_path / "anonymized files" / "anonymized_roster.xlsx"
+    assert not list((tmp_path / "anonymized files").glob("candidate*.xlsx"))
+    resume = next((tmp_path / "anonymized files").glob("candidate*.docx"))
     n = resume.stem.removeprefix("candidate")
     assert openpyxl.load_workbook(sheet).active["A1"].value == f"[CANDIDATE {n}]"
     assert f"[CANDIDATE {n}]" in out  # the number is printed
 
     assert cli.main([str(d), "-q", "--no-link", "-o", str(tmp_path / "plain")]) == 0
-    assert openpyxl.load_workbook(next((tmp_path / "plain").glob("*.xlsx"))).active["A1"].value == "[NAME]"
+    assert openpyxl.load_workbook(next((tmp_path / "plain").glob("*.xlsx"))).active["A1"].value == "[PERSON 1]"
 
 
-def test_each_run_deletes_every_docx_and_xlsx_in_the_redacted_folder_and_its_subfolders_and_nothing_else(tmp_path, engine, monkeypatch, capsys):
+def test_each_run_deletes_every_docx_and_xlsx_in_the_anonymized_folder_and_its_subfolders_and_nothing_else(tmp_path, engine, monkeypatch, capsys):
     monkeypatch.setattr(cli, "Engine", lambda **kw: engine)
     monkeypatch.chdir(tmp_path)
-    saved = tmp_path / "redacted files"
+    saved = tmp_path / "anonymized files"
     saved.mkdir()
     for name in ("candidate7.docx", "candidate9_resume.docx", "candidate3.pptx", "candidate4.pdf", "notes.docx",
-                 "redacted_scores.xlsx", "Budget.XLSX", "keep.txt", ".gitkeep", "~$lock.docx", "deck.pptx"):
+                 "anonymized_scores.xlsx", "Budget.XLSX", "keep.txt", ".gitkeep", "~$lock.docx", "deck.pptx"):
         (saved / name).write_bytes(b"old")
     (saved / "sub" / "deeper").mkdir(parents=True)
     for name in ("sub/candidate5.docx", "sub/deeper/old.xlsx", "sub/keep.txt", "sub/~$lock.docx"):
         (saved / name).write_bytes(b"old")
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    (outside / "notes.docx").write_bytes(b"not in the redacted folder")
+    (outside / "notes.docx").write_bytes(b"not in the anonymized folder")
     make_docx(tmp_path / "resume.docx")
     cli.main([str(tmp_path / "resume.docx"), "-q"])
     assert "removed 8 earlier file" in capsys.readouterr().err
@@ -173,7 +173,7 @@ def test_each_run_deletes_every_docx_and_xlsx_in_the_redacted_folder_and_its_sub
     assert not any((saved / "sub" / "deeper").iterdir()) and (outside / "notes.docx").exists()  # nowhere else
     cli.main([str(tmp_path / "resume.docx"), "-q", "--dry-run"])  # a dry run deletes too (and saves nothing)
     assert not (saved / "candidate1.docx").exists()
-    cli.main([str(tmp_path / "resume.docx"), "-q", "--in-place"])  # in place there is no redacted folder
+    cli.main([str(tmp_path / "resume.docx"), "-q", "--in-place"])  # in place there is no anonymized folder
     (saved / "candidate2.docx").write_bytes(b"old")
     cli.main([str(tmp_path / "resume.docx"), "-q", "--in-place"])
     assert (saved / "candidate2.docx").exists()
@@ -191,9 +191,9 @@ def test_a_folder_given_with_o_only_loses_its_candidate_copies(tmp_path, engine,
     assert (out / "notes.docx").read_bytes() == b"mine" and (out / "report.xlsx").read_bytes() == b"mine"
 
 
-def test_nothing_is_deleted_when_an_input_file_is_in_the_redacted_folder(tmp_path, engine, monkeypatch, capsys):
+def test_nothing_is_deleted_when_an_input_file_is_in_the_anonymized_folder(tmp_path, engine, monkeypatch, capsys):
     monkeypatch.setattr(cli, "Engine", lambda **kw: engine)
-    saved = tmp_path / "redacted files"
+    saved = tmp_path / "anonymized files"
     saved.mkdir()
     make_docx(saved / "scores_input.docx")
     (saved / "other.docx").write_bytes(b"mine")

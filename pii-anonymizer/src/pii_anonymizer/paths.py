@@ -8,8 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-FOLDER_NAME = "redacted files"
-ENV_FILE_VAR = "PII_REDACTOR_ENV"  # point at a different settings file (tests use this to switch it off)
+FOLDER_NAME = "anonymized files"
+ENV_FILE_VAR = "PII_ANONYMIZER_ENV"  # point at a different settings file (tests use this to switch it off)
 
 _VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -20,7 +20,7 @@ def project_root() -> Path | None:
 
 
 def env_file_path() -> Path | None:
-    """The settings file: ``$PII_REDACTOR_ENV``, else ``<project>/.env``, else ``./.env``."""
+    """The settings file: ``$PII_ANONYMIZER_ENV``, else ``<project>/.env``, else ``./.env``."""
     explicit = os.environ.get(ENV_FILE_VAR)
     if explicit:
         return Path(explicit).expanduser()
@@ -67,13 +67,13 @@ def path_setting(name: str) -> Path | None:
 
 
 def default_input_dir() -> Path | None:
-    """``PII_REDACTOR_INPUT``: the folder the originals are pulled from when no files are given."""
-    return path_setting("PII_REDACTOR_INPUT")
+    """``PII_ANONYMIZER_INPUT``: the folder the originals are pulled from when no files are given."""
+    return path_setting("PII_ANONYMIZER_INPUT")
 
 
 def default_output_dir() -> Path:
-    """``PII_REDACTOR_OUT``, else ``<project>/redacted files`` (``./redacted files`` if not run from a checkout)."""
-    configured = path_setting("PII_REDACTOR_OUT")
+    """``PII_ANONYMIZER_OUT``, else ``<project>/anonymized files`` (``./anonymized files`` if not run from a checkout)."""
+    configured = path_setting("PII_ANONYMIZER_OUT")
     if configured:
         return configured
     root = project_root()

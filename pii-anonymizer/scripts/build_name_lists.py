@@ -3,10 +3,10 @@
 Run (needs the dev extras installed):  .venv/bin/python scripts/build_name_lists.py
 
 Outputs (committed, loaded at runtime, no network or heavy dataset needed):
-  src/pii_redactor/data/first_names.txt   casefolded first names
-  src/pii_redactor/data/last_names.txt    casefolded surnames
-  src/pii_redactor/data/ambiguous.txt     names that are also common English words
-                                          (need extra context before being redacted)
+  src/pii_anonymizer/data/first_names.txt   casefolded first names
+  src/pii_anonymizer/data/last_names.txt    casefolded surnames
+  src/pii_anonymizer/data/ambiguous.txt     names that are also common English words
+                                          (need extra context before being anonymized)
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from names_dataset import NameDataset
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "src" / "pii_redactor" / "data"
+DATA_DIR = Path(__file__).resolve().parents[1] / "src" / "pii_anonymizer" / "data"
 WEB2 = Path("/usr/share/dict/web2")
 
 # A name is kept when its popularity rank in at least one country is within this cutoff.

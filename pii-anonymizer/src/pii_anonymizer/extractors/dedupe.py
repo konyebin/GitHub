@@ -1,6 +1,6 @@
 """Spot a document that was already saved, so it is replaced instead of saved twice.
 
-Only the *redacted* outputs are compared (the originals are not kept anywhere): a new ``candidateN`` is a duplicate
+Only the *anonymized* outputs are compared (the originals are not kept anywhere): a new ``candidateN`` is a duplicate
 of a saved one when it has the same extension, its size is within 5%, and its first five real sentences are
 identical once normalized. Reading stops after those sentences, and only files of a similar size are opened.
 """
@@ -21,7 +21,7 @@ MIN_SENTENCES = 3  # fewer than this and there is not enough text to say two fil
 MIN_WORDS = 3  # a "real" sentence has at least this many words (skips bare headings, placeholder-only lines)
 SIZE_TOLERANCE = 0.05
 
-_PLACEHOLDER = re.compile(r"\[(?:NAME|EMAIL|PHONE|LINKEDIN|CANDIDATE \d+)\]|REDACTED-[A-Z0-9-]+")
+_PLACEHOLDER = re.compile(r"\[(?:NAME|EMAIL|PHONE|LINKEDIN)\]|\[(?:PERSON|EMAIL|PHONE|LINKEDIN|CANDIDATE|RECRUITER) \d+\]|ANONYMIZED-[A-Z0-9-]+")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _NON_WORD = re.compile(r"[\W_]+", re.UNICODE)
 
