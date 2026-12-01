@@ -35,8 +35,14 @@ from tracker_core import (
     UNASSIGNED,
     add_signals,
     build_workbook,
+    activity_of,
+    distinct_values,
     duplicate_numbers,
+    guess_columns_from_data,
     parse_workbook,
+    row_headers,
+    scores_sheet_from_df,
+    sheet_overview,
 )
 
 APP_DIR = Path(__file__).resolve().parent
@@ -47,6 +53,8 @@ STORE_DIR = Path(STORE_ENV) if STORE_ENV else APP_DIR
 STORE_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = STORE_DIR / "tracker_state.json"
 SAVED_WORKBOOK = STORE_DIR / "saved_workbook.xlsx"
+MAPPINGS_FILE = STORE_DIR / "column_mappings.json"
+SCORES_TEMPLATE = APP_DIR / "samples" / "FY27Q3_AMER_ASE_Scores_template.xlsx"
 SECTION_LABELS = list(SECTIONS.values())
 
 st.set_page_config(page_title="ASE Candidate Tracker", layout="wide", page_icon=":bar_chart:")
@@ -324,12 +332,108 @@ def init_state() -> None:
     st.session_state.search = ""
 
 
-@st.cache_data(show_spinner=False)
-def is_readable(raw: bytes) -> bool:
+def load_mappings() -> dict[str, Any]:
     try:
-        return not parse_workbook(raw).df.empty
+        return json.loads(MAPPINGS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def mapping_for(raw: bytes) -> dict[str, Any] | None:
+    return load_mappings().get(hashlib.sha1(raw).hexdigest())
+
+
+def store_mapping(raw: bytes, mapping: dict[str, Any] | None) -> None:
+    mappings = load_mappings()
+    key = hashlib.sha1(raw).hexdigest()
+    if mapping:
+        mappings[key] = mapping
+    else:
+        mappings.pop(key, None)
+    MAPPINGS_FILE.write_text(json.dumps(mappings, indent=2))
+
+
+@st.cache_data(show_spinner=False)
+def is_readable(raw: bytes, mapping_json: str = "") -> bool:
+    try:
+        return not parse_workbook(raw, mapping=json.loads(mapping_json) if mapping_json else None).df.empty
     except Exception:
         return False
+
+
+@st.cache_data(show_spinner=False)
+def cached_overview(raw: bytes) -> list[dict[str, Any]]:
+    return sheet_overview(raw)
+
+
+@st.cache_data(show_spinner=False)
+def cached_headers(raw: bytes, sheet: str, row: int) -> list[str]:
+    return row_headers(raw, sheet, row)
+
+
+@st.cache_data(show_spinner=False)
+def cached_values(raw: bytes, sheet: str, row: int, col: int) -> list[tuple[str, int]]:
+    return distinct_values(raw, sheet, row, col)
+
+
+def column_mapper(raw: bytes) -> None:
+    """Let the user point at the candidate, activity and completion time columns when detection fails."""
+    st.markdown("#### Choose the columns yourself")
+    st.caption(
+        "Use this for an assessor form export whose headings were not recognised. Pick the sheet, the heading row, "
+        "and the columns that hold the candidate, the activity and when the entry was completed. "
+        "Scores are picked up from the numeric answers in each entry, in any order."
+    )
+    try:
+        overview = cached_overview(raw)
+    except Exception as exc:
+        st.error(f"The file could not be opened as an Excel workbook: {exc}")
+        return
+    sheet = st.selectbox("Sheet", [o["title"] for o in overview], key="map_sheet")
+    guess_row = next(o["header_row"] for o in overview if o["title"] == sheet)
+    header_row = int(st.number_input("Heading row", min_value=1, value=guess_row, step=1, key=f"map_row_{sheet}"))
+    headers = cached_headers(raw, sheet, header_row)
+    if not any(headers):
+        st.warning("That row is empty. Try a different heading row.")
+        return
+    guess = guess_columns_from_data(raw, sheet, header_row, headers)
+    letters = [openpyxl_letter(i) for i in range(len(headers))]
+    label = lambda i: "(none)" if i < 0 else f"{letters[i]}: {headers[i][:70] or '(blank)'}"
+    base_key = f"map_{sheet}_{header_row}"
+    cand = st.selectbox("Candidate column", list(range(len(headers))), index=max(guess["candidate"], 0), format_func=label, key=f"{base_key}_cand")
+    act_options = list(range(len(headers)))
+    act = st.selectbox(
+        "Activity column (Interview, Role Play or Presentation)", act_options,
+        index=max(guess["activity"], 0), format_func=label, key=f"{base_key}_act",
+    )
+    time_options = [-1] + list(range(len(headers)))
+    when = st.selectbox(
+        "Completion time column (used to pick the latest entry)", time_options,
+        index=time_options.index(guess["time"]) if guess["time"] in time_options else 0, format_func=label, key=f"{base_key}_time",
+    )
+    values = cached_values(raw, sheet, header_row, act)
+    choices = ["Ignore"] + SECTION_LABELS
+    value_map: dict[str, str | None] = {}
+    st.markdown("**What each activity answer means**")
+    for value, count in values:
+        auto = activity_of(value)
+        picked = st.selectbox(
+            f"'{value}' ({count} entries)", choices, index=choices.index(auto) if auto else 0, key=f"{base_key}_{act}_{value}",
+        )
+        value_map[value] = None if picked == "Ignore" else picked
+    if st.button("Read the workbook with these columns", type="primary"):
+        store_mapping(
+            raw,
+            {"sheet": sheet, "header_row": header_row, "candidate": cand, "activity": act, "time": when, "values": value_map},
+        )
+        st.session_state.digest = None
+        st.rerun()
+
+
+def openpyxl_letter(index: int) -> str:
+    from openpyxl.utils import get_column_letter
+
+    return get_column_letter(index + 1)
 
 
 def forget_saved_workbook() -> None:
@@ -1144,7 +1248,8 @@ else:
     st.caption("Or upload a workbook from the sidebar.")
     st.stop()
 
-if PERSIST_WORKBOOK and fresh_source and is_readable(raw):
+active_mapping = mapping_for(raw)
+if PERSIST_WORKBOOK and fresh_source and is_readable(raw, json.dumps(active_mapping) if active_mapping else ""):
     saved_info = st.session_state.get("saved_info")
     upload_sha = hashlib.sha1(raw).hexdigest()
     if saved_info is None or not SAVED_WORKBOOK.exists():
@@ -1168,12 +1273,13 @@ if PERSIST_WORKBOOK and fresh_source and is_readable(raw):
                     st.session_state.declined_sha = upload_sha
                     st.rerun()
 
-digest = hashlib.sha1(raw).hexdigest() + str(include_examples)
+digest = hashlib.sha1(raw).hexdigest() + str(include_examples) + json.dumps(active_mapping or {}, sort_keys=True)
 if st.session_state.get("digest") != digest:
     try:
-        parsed = parse_workbook(raw, include_examples=include_examples)
+        parsed = parse_workbook(raw, include_examples=include_examples, mapping=active_mapping)
     except Exception as exc:  # surface parse problems to the user
         st.error(f"Could not read that workbook: {exc}")
+        column_mapper(raw)
         if PERSIST_WORKBOOK and upload is None and st.session_state.get("saved_info"):
             st.caption("This is the saved dashboard workbook. You can forget it and upload a different one.")
             if st.button("Forget the saved workbook"):
@@ -1205,6 +1311,7 @@ if base.empty:
         st.session_state.loaded = None
         st.session_state.digest = None
         st.rerun()
+    column_mapper(raw)
     st.stop()
 
 df = merged_frame(base)
@@ -1245,6 +1352,21 @@ with st.sidebar:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         width="stretch",
     )
+    if st.session_state.get("layout") == "responses":
+        st.download_button(
+            "Download as ASE scores sheet",
+            scores_sheet_from_df(base, SCORES_TEMPLATE if SCORES_TEMPLATE.exists() else None),
+            file_name=f"{stem}_scores_sheet.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+            help="The latest entry for each candidate and activity, laid out like the FY27Q3 ASE Scores workbook.",
+        )
+    if active_mapping:
+        st.caption("Using the columns you chose for this workbook.")
+        if st.button("Clear my column choices", width="stretch"):
+            store_mapping(raw, None)
+            st.session_state.digest = None
+            st.rerun()
     st.download_button(
         "Download archive (.zip)",
         build_archive(workbook_bytes, output_path.name, raw, workbook_name),

@@ -178,16 +178,19 @@ def _section_score(item_values: list[float | None], cached_total: float | None) 
     return None
 
 
-def parse_workbook(source: Any, include_examples: bool = False) -> ParseResult:
+def parse_workbook(source: Any, include_examples: bool = False, mapping: dict[str, Any] | None = None) -> ParseResult:
     """Read candidates from an ASE workbook (path, file object or bytes).
 
     Two layouts are understood: the scores sheet (one row per candidate with TOTAL columns) and the
     assessor form export (one row per assessor entry). Every sheet is checked, sheets in neither layout
-    are ignored, and the sheet holding the most candidates is used.
+    are ignored, and the sheet holding the most candidates is used. ``mapping`` (sheet, header_row, candidate,
+    activity, time and values) overrides detection for a form export whose columns were chosen by hand.
     """
     if isinstance(source, (bytes, bytearray)):
         source = io.BytesIO(source)
     wb = openpyxl.load_workbook(source, data_only=True)
+    if mapping:
+        return _parse_responses_sheet(wb[mapping["sheet"]], include_examples, mapping)
     best: ParseResult | None = None
     problems: list[str] = []
     for ws in wb.worksheets:
@@ -363,23 +366,34 @@ def _find_response_header(ws) -> int:
     raise ValueError("no 'Choose the candidate interviewed' column")
 
 
-def _parse_responses_sheet(ws, include_examples: bool) -> ParseResult:
+def _parse_responses_sheet(ws, include_examples: bool, mapping: dict[str, Any] | None = None) -> ParseResult:
     """Read an assessor form export: one row per entry, with the candidate and activity chosen in each row.
 
     A candidate must have one entry per activity. When there are several, the one with the latest
     'Completion time' is used; missing and repeated entries are reported in `checks`.
     """
-    header_row = _find_response_header(ws)
-    width = ws.max_column
-    headers = [_text(ws.cell(header_row, c).value) for c in range(1, width + 1)]
-    normed = [_norm(h) for h in headers]
-    cand_col = next(i for i, h in enumerate(headers) if _is_candidate_question(h))
-    act_col = next((i for i, h in enumerate(normed) if "activity" in h and i != cand_col), None)
-    if act_col is None:
-        act_col = next((i for i, h in enumerate(normed) if "track" in h and i != cand_col), None)
-    if act_col is None:
-        raise ValueError("found the candidate column but no 'Choose your Activity (Track)' column")
-    time_col = next((i for i, h in enumerate(normed) if "completion time" in h), None)
+    value_map: dict[str, str | None] | None = None
+    if mapping:
+        header_row = int(mapping["header_row"])
+        width = ws.max_column
+        headers = [_text(ws.cell(header_row, c).value) for c in range(1, width + 1)]
+        normed = [_norm(h) for h in headers]
+        cand_col = int(mapping["candidate"])
+        act_col = int(mapping["activity"])
+        time_col = int(mapping["time"]) if mapping.get("time") not in (None, -1) else None
+        value_map = mapping.get("values")
+    else:
+        header_row = _find_response_header(ws)
+        width = ws.max_column
+        headers = [_text(ws.cell(header_row, c).value) for c in range(1, width + 1)]
+        normed = [_norm(h) for h in headers]
+        cand_col = next(i for i, h in enumerate(headers) if _is_candidate_question(h))
+        act_col = next((i for i, h in enumerate(normed) if "activity" in h and i != cand_col), None)
+        if act_col is None:
+            act_col = next((i for i, h in enumerate(normed) if "track" in h and i != cand_col), None)
+        if act_col is None:
+            raise ValueError("found the candidate column but no 'Choose your Activity (Track)' column")
+        time_col = next((i for i, h in enumerate(normed) if "completion time" in h), None)
 
     kinds: dict[int, str] = {}
     bound: dict[int, str | None] = {}
@@ -422,7 +436,7 @@ def _parse_responses_sheet(ws, include_examples: bool) -> ParseResult:
             skipped += 1
             continue
         raw_activity = _text(values[act_col])
-        activity = activity_of(raw_activity)
+        activity = value_map.get(raw_activity) if value_map is not None and raw_activity in value_map else activity_of(raw_activity)
         if activity is None:
             checks.append(
                 {"Candidate": name, "Activity": raw_activity or "(blank)", "Entries": 1, "Issue": "Unrecognised activity",
@@ -523,6 +537,146 @@ def _parse_responses_sheet(ws, include_examples: bool) -> ParseResult:
         df=df, skipped_examples=skipped, sheet=ws.title, competencies=competencies,
         layout="responses", checks=checks, layout_notes=layout_notes,
     )
+
+
+def sheet_overview(source: Any) -> list[dict[str, Any]]:
+    """For each sheet, the likeliest heading row (the first one with the most filled cells) and its headings."""
+    if isinstance(source, (bytes, bytearray)):
+        source = io.BytesIO(source)
+    wb = openpyxl.load_workbook(source, data_only=True, read_only=False)
+    out = []
+    for ws in wb.worksheets:
+        best_row, best_count = 1, -1
+        for r, row in enumerate(ws.iter_rows(min_row=1, max_row=min(ws.max_row, 25), values_only=True), start=1):
+            count = sum(1 for v in row if _text(v))
+            if count > best_count:
+                best_row, best_count = r, count
+        out.append({"title": ws.title, "rows": ws.max_row, "header_row": best_row, "headers": row_headers(wb, ws.title, best_row)})
+    return out
+
+
+def row_headers(source: Any, sheet: str, row: int) -> list[str]:
+    wb = source if isinstance(source, openpyxl.Workbook) else openpyxl.load_workbook(
+        io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, data_only=True
+    )
+    ws = wb[sheet]
+    return [re.sub(r"\s+", " ", _text(ws.cell(row, c).value)) for c in range(1, ws.max_column + 1)]
+
+
+def distinct_values(source: Any, sheet: str, header_row: int, col: int, limit: int = 40) -> list[tuple[str, int]]:
+    """The different answers in one column below the heading row, with how often each appears."""
+    wb = openpyxl.load_workbook(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, data_only=True)
+    ws = wb[sheet]
+    counts: dict[str, int] = {}
+    for r in range(header_row + 1, ws.max_row + 1):
+        value = _text(ws.cell(r, col + 1).value)
+        if value:
+            counts[value] = counts.get(value, 0) + 1
+    return sorted(counts.items(), key=lambda kv: -kv[1])[:limit]
+
+
+def guess_columns(headers: list[str]) -> dict[str, int]:
+    """Best guess of the candidate, activity and completion time columns (-1 when none look right)."""
+    normed = [_norm(h) for h in headers]
+    cand = next((i for i, h in enumerate(headers) if _is_candidate_question(h)), None)
+    if cand is None:
+        cand = next((i for i, h in enumerate(normed) if "candidate" in h or h in ("name", "full name")), 0)
+    act = next((i for i, h in enumerate(normed) if "activity" in h and i != cand), None)
+    if act is None:
+        act = next((i for i, h in enumerate(normed) if ("track" in h or "assessment" in h or "round" in h) and i != cand), -1)
+    when = next((i for i, h in enumerate(normed) if "completion" in h), None)
+    if when is None:
+        when = next((i for i, h in enumerate(normed) if "submitted" in h or "end time" in h or "timestamp" in h), -1)
+    return {"candidate": cand, "activity": act, "time": when}
+
+
+def guess_columns_from_data(source: Any, sheet: str, header_row: int, headers: list[str]) -> dict[str, int]:
+    """Like guess_columns, but when headings say nothing, look at the answers: the activity column is the
+    one whose answers name Interview / Role Play / Presentation, and the time column is full of dates."""
+    guess = guess_columns(headers)
+    wb = openpyxl.load_workbook(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, data_only=True)
+    ws = wb[sheet]
+    recognised = [0] * len(headers)
+    dates = [0] * len(headers)
+    for row in ws.iter_rows(min_row=header_row + 1, max_row=min(ws.max_row, header_row + 400), values_only=True):
+        for i, value in enumerate(row[: len(headers)]):
+            if isinstance(value, datetime):
+                dates[i] += 1
+            elif isinstance(value, str) and activity_of(value):
+                recognised[i] += 1
+    if guess["activity"] < 0 or recognised[guess["activity"]] == 0:
+        best = max(range(len(headers)), key=lambda i: recognised[i], default=0)
+        if recognised[best] and best != guess["candidate"]:
+            guess["activity"] = best
+    if guess["time"] < 0:
+        best = max(range(len(headers)), key=lambda i: dates[i], default=0)
+        if dates[best]:
+            guess["time"] = best
+    return guess
+
+
+TEMPLATE_HEADERS = [
+    "Country", "Salutation ", "Candidate Name",
+    "1. Growth Mindset, Resilience & Learning Agility", "2. Executive Presence & Communication",
+    "3. Collaboration & Teamwork", "4. Business Acumen & Technical Insights",
+    "TOTAL - Interview", "Recommendation", "Comments/Notes",
+    "1. Builds Trust / Trusted Advisor", "2. Executive Presence & Communication", "3. Coachability",
+    "4. Explains Concepts Simply", "TOTAL -  Role Play (weighted to 16)", "Recommendation", "Comments/Notes",
+    "1. AI Fluency & Orchestration", "2. Executive Presence & Communication", "3. Coachability",
+    "4. Goes Deep (Technical Acumen)", "TOTAL - Presentation", "Recommendation", "Comments/Notes",
+    "Total Score", "Overall %", "Hire \nNo Hire\nStandby", "Buddy", "Comments/Notes",
+]
+_YES_NO = {HIRE: "Yes", NO_HIRE: "No"}
+
+
+def scores_sheet_from_df(df: pd.DataFrame, template: Any = None) -> bytes:
+    """Write parsed candidates into the FY27Q3 ASE scores layout (the 'TEMPLATE' sheet, heading row 9).
+
+    Scores go in the four competency columns of each activity and the totals are Excel formulas, so the file
+    reads back into the tracker and can be reviewed or edited in Excel like any scores workbook.
+    """
+    first_row = 10
+    try:
+        wb = openpyxl.load_workbook(template) if template else None
+    except (OSError, ValueError):
+        wb = None
+    if wb is not None:
+        ws = wb.active
+        styles = {c.column: c._style for c in ws[first_row]}
+        ws.delete_rows(first_row, max(ws.max_row - first_row + 1, 1))
+    else:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "TEMPLATE"
+        for c, head in enumerate(TEMPLATE_HEADERS, start=1):
+            ws.cell(9, c, head).font = Font(bold=True)
+        styles = {}
+    blocks = {"Interview": 4, "Role Play": 11, "Presentation": 18}
+    for r, row in enumerate(df.to_dict("records"), start=first_row):
+        ws.cell(r, 3, row["Candidate"])
+        if _text(row.get("Country")):
+            ws.cell(r, 1, row["Country"])
+        for label, start in blocks.items():
+            for n in range(1, 5):
+                value = row.get(f"{label} C{n}")
+                if value is not None and not pd.isna(value):
+                    ws.cell(r, start + n - 1, int(value) if float(value).is_integer() else float(value))
+            first, last = get_column_letter(start), get_column_letter(start + 3)
+            ws.cell(r, start + 4, f"=SUM({first}{r}:{last}{r})")
+            rec = _text(row.get(f"{label} Rec"))
+            ws.cell(r, start + 5, _YES_NO.get(rec, rec))
+            notes = _text(row.get(f"{label} Notes"))
+            standby = _text(row.get(f"{label} Standby"))
+            ws.cell(r, start + 6, " | ".join(p for p in (notes, f"Standby: {standby}" if standby else "") if p))
+        ws.cell(r, 25, f"=H{r}+O{r}+V{r}")
+        ws.cell(r, 26, f"=Y{r}/48")
+        for c in range(1, 30):
+            if c in styles:
+                ws.cell(r, c)._style = styles[c]
+        ws.cell(r, 26).number_format = "0.0%"
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
 
 
 def suggest(pct: float, complete: bool, hire_th: float, standby_th: float) -> str:

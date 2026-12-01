@@ -165,3 +165,53 @@ def test_unreadable_workbook_error_shows_headings(tmp_path):
     wb.save(path)
     with pytest.raises(ValueError, match="Person | Round | Mark"):
         parse_workbook(path)
+
+
+def test_manual_column_mapping_and_value_mapping(tmp_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Responses"
+    ws.append(["Report title"])
+    ws.append(["Who", "Station", "Done at", "Q1", "Q2", "Q3", "Q4", "Notes"])
+    for who, station, hour, scores in [
+        ("Cy", "Panel", 9, (4, 4, 4, 4)), ("Cy", "Pitch", 10, (3, 3, 3, 3)), ("Cy", "Acting", 11, (2, 2, 2, 2)),
+        ("Cy", "Acting", 12, (4, 4, 3, 3)),
+    ]:
+        ws.append([who, station, datetime(2026, 10, 7, hour)] + list(scores) + ["n"])
+    path = tmp_path / "odd.xlsx"
+    wb.save(path)
+    with pytest.raises(ValueError):
+        parse_workbook(path)
+    from tracker_core import distinct_values, guess_columns, guess_columns_from_data, sheet_overview
+
+    overview = sheet_overview(path.read_bytes())[0]
+    assert overview["header_row"] == 2 and overview["headers"][:3] == ["Who", "Station", "Done at"]
+    assert [v for v, _ in distinct_values(path.read_bytes(), "Responses", 2, 1)][0] == "Acting"
+    mapping = {
+        "sheet": "Responses", "header_row": 2, "candidate": 0, "activity": 1, "time": 2,
+        "values": {"Panel": "Interview", "Acting": "Role Play", "Pitch": "Presentation"},
+    }
+    result = parse_workbook(path, mapping=mapping)
+    row = result.df.iloc[0]
+    assert (row["Interview"], row["Role Play"], row["Presentation"]) == (16.0, 14.0, 12.0)
+    assert row["Entry Check"] == "Role Play x2 (latest used)"
+    assert guess_columns(overview["headers"])["candidate"] == 0
+    guessed = guess_columns_from_data(path.read_bytes(), "Responses", 2, overview["headers"])
+    assert guessed == {"candidate": 0, "activity": guessed["activity"], "time": 2}
+
+
+def test_scores_sheet_round_trip(tmp_path):
+    from pathlib import Path
+
+    result = parse_workbook(_form(tmp_path, _complete("Ada Lovelace") + _complete("Ben Ng")[:2]))
+    template = Path(__file__).parent.parent / "samples" / "FY27Q3_AMER_ASE_Scores_template.xlsx"
+    from tracker_core import scores_sheet_from_df
+
+    for tpl in (template, None):
+        data = scores_sheet_from_df(result.df, tpl)
+        back = parse_workbook(data)
+        assert back.layout == "scores" and list(back.df["Candidate"]) == ["Ada Lovelace", "Ben Ng"]
+        assert list(back.df["Total"]) == list(result.df["Total"])
+        assert back.df.iloc[0]["Role Play Notes"] == "ok | Standby: needs depth"
+    ws = openpyxl.load_workbook(__import__("io").BytesIO(scores_sheet_from_df(result.df, template))).active
+    assert ws["H10"].value == "=SUM(D10:G10)" and ws["Z11"].value == "=Y11/48" and ws["I10"].value == "Yes"

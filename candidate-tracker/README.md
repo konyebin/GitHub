@@ -137,3 +137,8 @@ Besides the scores sheet, the dashboard reads an assessor form export (one row p
 competency scores. Every candidate should have one entry per activity: missing entries are reported in a banner and in
 the Entry check column, and when an activity was entered more than once the entry with the latest completion time is used.
 Run `python check_workbook.py <file>` to see which columns were recognised before uploading.
+
+If the headings are not recognised, the dashboard shows a column picker (sheet, heading row, candidate, activity and
+completion time columns, and what each activity answer means). The choice is remembered for that workbook. For any form
+export, the sidebar button **Download as ASE scores sheet** writes the latest entry per candidate and activity into the
+FY27Q3 ASE scores layout (scores in the four competency columns per activity, totals as formulas).
