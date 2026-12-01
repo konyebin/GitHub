@@ -327,10 +327,9 @@ def init_state() -> None:
 @st.cache_data(show_spinner=False)
 def is_readable(raw: bytes) -> bool:
     try:
-        parse_workbook(raw)
+        return not parse_workbook(raw).df.empty
     except Exception:
         return False
-    return True
 
 
 def forget_saved_workbook() -> None:
@@ -853,6 +852,119 @@ def access_section() -> None:
     right.dataframe(frame, hide_index=True, width="stretch")
 
 
+# ---------------------------------------------------------------- files ---
+
+PROTECTED_FILES = {"tracker_state.json", "saved_workbook.xlsx", "access_log.jsonl"}
+
+
+def _visible(path: Path) -> bool:
+    return not path.name.startswith(".") and path.suffix != ".tmp"
+
+
+def storage_folders(root: Path) -> list[str]:
+    """Relative folder paths under the storage root, two levels deep, root first."""
+    found = [""]
+    for level_one in sorted(p for p in root.iterdir() if p.is_dir() and _visible(p)):
+        found.append(level_one.name)
+        for level_two in sorted(p for p in level_one.iterdir() if p.is_dir() and _visible(p)):
+            found.append(f"{level_one.name}/{level_two.name}")
+    return found
+
+
+def resolve_inside(root: Path, relative: str) -> Path | None:
+    target = (root / relative).resolve()
+    return target if target == root or root in target.parents else None
+
+
+def unique_path(folder: Path, name: str) -> Path:
+    safe = Path(name).name or "upload.xlsx"
+    target = folder / safe
+    counter = 2
+    while target.exists():
+        target = folder / f"{Path(safe).stem} ({counter}){Path(safe).suffix}"
+        counter += 1
+    return target
+
+
+def open_stored_workbook(path_text: str) -> None:
+    path = Path(path_text)
+    st.session_state.loaded = {"name": path.name, "bytes": path.read_bytes(), "origin": str(path)}
+    st.session_state.digest = None
+    st.session_state.files_msg = f"Opened {path.name}. If it differs from the saved dashboard you will be asked above whether to save it."
+
+
+def delete_stored_file(path_text: str) -> None:
+    path = Path(path_text)
+    path.unlink(missing_ok=True)
+    st.session_state.files_msg = f"Deleted {path.name}."
+
+
+def tab_files() -> None:
+    root = STORE_DIR.resolve()
+    st.caption(
+        f"Everything the app keeps on the server lives under `{root}`. Pick a folder, download or open a file, "
+        "or save new files into it."
+    )
+    folders = storage_folders(root)
+    default = "workbooks" if "workbooks" in folders else ""
+    if st.session_state.get("files_rel") not in folders:
+        st.session_state.files_rel = default
+    rel = st.selectbox("Folder", folders, key="files_rel", format_func=lambda f: f"{root}/{f}".rstrip("/") or str(root))
+    folder = resolve_inside(root, rel)
+    if folder is None or not folder.is_dir():
+        st.warning("That folder is not available.")
+        return
+
+    entries = sorted((p for p in folder.iterdir() if p.is_file() and _visible(p)), key=lambda p: p.stat().st_mtime, reverse=True)
+    subfolders = sorted(p.name for p in folder.iterdir() if p.is_dir() and _visible(p))
+    if subfolders:
+        st.caption("Sub-folders: " + ", ".join(f"`{n}`" for n in subfolders) + " (choose them in the Folder list above).")
+    if entries:
+        table = pd.DataFrame(
+            [
+                {
+                    "Name": p.name,
+                    "Size (KB)": round(p.stat().st_size / 1024, 1),
+                    "Modified": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+                }
+                for p in entries[:300]
+            ]
+        )
+        st.dataframe(table, hide_index=True, width="stretch")
+        names = [p.name for p in entries[:300]]
+        pick = st.selectbox("File", names, key=f"files_pick_{rel}")
+        chosen = folder / pick
+        a, b, c = st.columns([1, 1, 1])
+        a.download_button("Download", chosen.read_bytes(), file_name=chosen.name, width="stretch", key=f"dl_{rel}_{pick}")
+        if chosen.suffix.lower() == ".xlsx":
+            b.button("Open as dashboard", on_click=open_stored_workbook, args=(str(chosen),), width="stretch")
+        deletable = rel.split("/")[0] == "workbooks" or (rel == "" and chosen.name.endswith("_tracked.xlsx"))
+        if deletable and chosen.name not in PROTECTED_FILES:
+            with c:
+                confirm = st.checkbox("Confirm delete", key=f"del_ok_{rel}_{pick}")
+                st.button("Delete", disabled=not confirm, on_click=delete_stored_file, args=(str(chosen),), width="stretch")
+    else:
+        st.info("This folder has no files yet.")
+
+    if st.session_state.get("files_msg"):
+        st.success(st.session_state.files_msg)
+
+    st.markdown("**Save files into this folder**")
+    uploads = st.file_uploader(
+        "Choose one or more files", accept_multiple_files=True, key=f"files_upload_{st.session_state.get('files_rev', 0)}",
+        label_visibility="collapsed",
+    )
+    if uploads and st.button(f"Save {len(uploads)} file(s) to {rel or 'the storage root'}", type="primary"):
+        saved = []
+        for item in uploads:
+            target = unique_path(folder, item.name)
+            target.write_bytes(item.getvalue())
+            saved.append(target.name)
+        st.session_state.files_msg = "Saved " + ", ".join(saved) + "."
+        st.session_state.files_rev = st.session_state.get("files_rev", 0) + 1
+        st.rerun()
+
+
 def review_table(frame: pd.DataFrame) -> None:
     show = frame.assign(Issue=frame["Flag"].str.replace(r"^[A-Z]+: ", "", regex=True))
     show = show.assign(Level=show["Flag Level"].map({FLAG_HIGH: "High"}).fillna("Review"))
@@ -1142,7 +1254,9 @@ with banner:
 
 st.text_input("Search by name, country or employee number", key="search", placeholder="Start typing...")
 
-t1, t2, t3, t4 = st.tabs(["All Candidates", "Board", "Employee Numbers", "Insights & Log"])
+tab_names = ["All Candidates", "Board", "Employee Numbers", "Insights & Log"] + (["Files"] if PERSIST_WORKBOOK else [])
+all_tabs = st.tabs(tab_names)
+t1, t2, t3, t4 = all_tabs[:4]
 with t1:
     tab_all(df)
 with t2:
@@ -1151,3 +1265,6 @@ with t3:
     tab_employee_numbers(df)
 with t4:
     tab_insights(df)
+if PERSIST_WORKBOOK:
+    with all_tabs[4]:
+        tab_files()

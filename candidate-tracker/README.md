@@ -72,6 +72,13 @@ teal (Presentation). Turn on **Show individual scores** to add the four item sco
 with the competency names from the workbook. The Excel export carries the same three columns
 at the end. The editable decision-notes column was removed from the dashboard.
 
+### Files tab (cloud)
+
+With `TRACKER_STORE_DIR` set, a **Files** tab lets you browse the storage folders (the root, `workbooks`, `history`),
+download any file, open a workbook as the dashboard, save new files into the chosen folder and delete files in
+`workbooks` (and old `_tracked.xlsx` copies). The state file, the saved workbook and the access log cannot be deleted
+from the tab.
+
 ### Archive and restore
 
 **Download archive (.zip)** in the sidebar bundles three things so they always travel together: the colour-coded
