@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pii-redactor"
+version = "0.1.0"
+description = "Local, offline PII redactor for docx, pptx, xlsx, pdf and text files."
+requires-python = ">=3.10"
+dependencies = [
+    "python-docx>=1.1",
+    "python-pptx>=1.0",
+    "pymupdf>=1.24,<2",
+    "spacy>=3.7",
+    "flask>=3.0",
+    "lxml>=5.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "openpyxl", "names-dataset", "pycountry"]
+
+[project.scripts]
+pii-redactor = "pii_redactor.cli:main"
+pii-redactor-gui = "pii_redactor.web.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pii_redactor = ["data/*.txt", "web/static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

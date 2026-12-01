@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PII Redactor</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>PII Redactor</h1>
+      <p class="sub">Runs only on this computer. Redacted copies are saved to <span id="savedDir">the redacted files folder</span>.</p>
+    </div>
+    <div class="top-actions">
+      <button class="btn" id="inputBtn" type="button" hidden title="Redact every file in the input folder from your settings file">Redact input folder</button>
+      <button class="btn" id="openBtn" type="button" title="Show the redacted files folder in Finder / Explorer">Open redacted files folder</button>
+    </div>
+    <div class="top-actions" id="topActions" hidden>
+      <label class="toggle" title="Partially hide values on screen">
+        <input type="checkbox" id="maskToggle"> Mask values
+      </label>
+      <a class="btn" id="zipBtn" href="#">Download redacted files (.zip)</a>
+      <button class="btn danger" id="clearBtn" type="button">Clear session</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="drop" class="drop" tabindex="0" role="button" aria-label="Choose files to redact">
+      <p class="drop-title">Drop files here or click to choose</p>
+      <p class="drop-sub" id="dropSub">Multiple files are fine</p>
+      <input type="file" id="picker" multiple hidden>
+    </section>
+    <p class="progress" id="progress" role="status" aria-live="polite" hidden></p>
+    <progress class="bar" id="bar" max="1" hidden></progress>
+    <p class="banner" id="banner" hidden></p>
+
+    <section id="results" hidden>
+      <div class="cards" id="cards"></div>
+      <div class="split">
+        <aside class="files">
+          <h2>Files</h2>
+          <ul id="fileList"></ul>
+        </aside>
+        <section class="detail">
+          <div class="detail-head">
+            <h2 id="detailTitle">All files</h2>
+            <span class="muted" id="detailMeta"></span>
+          </div>
+          <div class="notes" id="notes"></div>
+          <div class="filters">
+            <div class="chips" id="statusChips"></div>
+            <div class="chips" id="chips"></div>
+            <input type="search" id="search" placeholder="Search value, file, location..." autocomplete="off">
+          </div>
+          <p class="hint">
+            <strong>Kept</strong> rows looked like a person's name but were left alone because they match a school, company, place,
+            or your allowlist. Tick the rows you want to change, choose <em>Keep</em> (added to your allowlist) or <em>Redact</em> (this session only, not stored),
+            then press <em>Save</em> once. Nothing is re-processed until you save.
+          </p>
+          <div class="decide" id="decideBar">
+            <span id="selCount" class="muted">0 selected</span>
+            <button class="btn ghost mini" id="keepSel" type="button" disabled>Keep selected</button>
+            <button class="btn ghost mini" id="redactSel" type="button" disabled>Redact selected</button>
+            <span class="spacer"></span>
+            <span id="pendingCount" class="muted"></span>
+            <button class="btn ghost mini" id="discardPending" type="button" hidden>Discard changes</button>
+            <button class="btn" id="saveBtn" type="button" disabled>Save</button>
+          </div>
+          <p class="toast" id="toast" role="status" aria-live="polite" hidden></p>
+          <div class="table-wrap">
+            <table id="table">
+              <thead>
+                <tr>
+                  <th class="chk"><input type="checkbox" id="selectAll" aria-label="Select all shown rows"></th>
+                  <th data-sort="file" id="thFile">File</th>
+                  <th data-sort="category">Type</th>
+                  <th data-sort="original">Removed value</th>
+                  <th data-sort="status">Status</th>
+                  <th data-sort="placeholder">Replaced with</th>
+                  <th data-sort="location">Location</th>
+                  <th data-sort="detector">Detector / reason</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+            <p class="empty" id="empty" hidden>Nothing to show.</p>
+          </div>
+          <button class="btn ghost" id="moreBtn" type="button" hidden>Show more</button>
+        </section>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
