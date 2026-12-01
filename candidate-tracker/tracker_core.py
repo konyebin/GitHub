@@ -5,7 +5,7 @@ from __future__ import annotations
 import colorsys
 import io
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
@@ -61,6 +61,7 @@ class ParseResult:
     df: pd.DataFrame
     skipped_examples: int
     sheet: str = ""
+    competencies: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _num(value: Any) -> float | None:
@@ -275,7 +276,11 @@ def _parse_sheet(ws, include_examples: bool) -> ParseResult:
         rows.append(record)
 
     df = pd.DataFrame(rows, columns=None if rows else PARSED_COLUMNS)
-    return ParseResult(df=df, skipped_examples=skipped, sheet=ws.title)
+    competencies = {
+        label: [re.sub(r"\s+", " ", headers[i]).strip() or f"Competency {n}" for n, i in enumerate(cols["items"], start=1)]
+        for label, cols in sections.items()
+    }
+    return ParseResult(df=df, skipped_examples=skipped, sheet=ws.title, competencies=competencies)
 
 
 def suggest(pct: float, complete: bool, hire_th: float, standby_th: float) -> str:

@@ -444,18 +444,30 @@ def kpi(label: str, value: int, color: str) -> str:
 TINT_ALPHA = {HIRE: "40", STANDBY: "40", NO_HIRE: "40", UNASSIGNED: "12"}
 
 
-def row_style(row: pd.Series) -> list[str]:
-    """Tint the whole row by status: green for Hire, yellow for Standby, red for No Hire."""
+SECTION_HUES = {"Interview": "#4DA3FF", "Role Play": "#A78BFA", "Presentation": "#22D3EE"}
+SECTION_HUE_ALPHA = "2E"
+
+
+def row_style(row: pd.Series, hues: dict[str, str] | None = None) -> list[str]:
+    """Tint the whole row by status; score and comment columns get their section's hue instead."""
+    hues = hues or {}
     color = UI_COLORS[row["Status"]]
     base = f"background-color: {color}{TINT_ALPHA[row['Status']]}; color: #F2F6FC;"
     status_cell = base + f" color: {color}; font-weight: 700;"
     flag_cell = base
     if row.get("Flag"):
         flag_cell = f"background-color: {ALERT_COLOR}33; color: {ALERT_COLOR}; font-weight: 700;"
-    return [
-        status_cell if col == "Status" else flag_cell if col == "Flag" else base
-        for col in row.index
-    ]
+    styles = []
+    for col in row.index:
+        if col in hues:
+            styles.append(f"background-color: {hues[col]}{SECTION_HUE_ALPHA}; color: #F2F6FC;")
+        elif col == "Status":
+            styles.append(status_cell)
+        elif col == "Flag":
+            styles.append(flag_cell)
+        else:
+            styles.append(base)
+    return styles
 
 
 def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
@@ -474,9 +486,10 @@ def tab_all(df: pd.DataFrame) -> None:
     st.caption(
         "Rows are coloured by status: green is Hire, yellow is Standby, red is No Hire. "
         "'Score says' shows what the percentage alone suggests, and 'Needs review' calls out decisions that disagree with it. "
-        "Change a status or re-evaluation date straight in the table. The last three columns show the interview, role play and presentation notes from the workbook."
+        "Change a status or re-evaluation date straight in the table. Each interview score is followed by its comment, "
+        "and the blue, violet and teal shading groups Interview, Role Play and Presentation."
     )
-    c1, c2, c3 = st.columns([3, 1, 1])
+    c1, c2, c3, c4 = st.columns([3, 1, 1, 1.4])
     with c1:
         picked = st.multiselect("Show statuses", ALL_STATUSES, default=ALL_STATUSES, key="all_filter")
     with c2:
@@ -484,6 +497,9 @@ def tab_all(df: pd.DataFrame) -> None:
     with c3:
         st.write("")
         flagged_only = st.toggle("Needs review only", key="flagged_only")
+    with c4:
+        st.write("")
+        show_items = st.toggle("Show individual scores", key="show_items", help="Add the four scores behind each section total.")
     view = apply_filters(df)
     view = view[view["Status"].isin(picked)]
     if flagged_only:
@@ -496,39 +512,48 @@ def tab_all(df: pd.DataFrame) -> None:
         view = view.sort_values(
             "Status", key=lambda s: s.map({x: i for i, x in enumerate([HIRE, STANDBY, NO_HIRE, UNASSIGNED])})
         )
-    columns = [
-        "Candidate", "Country", "Interview", "Role Play", "Presentation", "Total",
-        "Overall %", "Score Band", "Status", "Flag", "Re-evaluate On",
-        "Interview Notes", "Role Play Notes", "Presentation Notes",
-    ]
+    competencies = st.session_state.get("competencies", {})
+    columns = ["Candidate", "Country"]
+    hues: dict[str, str] = {}
+    item_labels: dict[str, tuple[str, str]] = {}
+    for label in SECTION_LABELS:
+        items = [f"{label} C{n}" for n in range(1, 5)] if show_items else []
+        group = items + [label, f"{label} Notes"]
+        columns += group
+        for col in group:
+            hues[col] = SECTION_HUES[label]
+        names = competencies.get(label, [])
+        for n, col in enumerate(items):
+            item_labels[col] = (names[n] if n < len(names) else f"Competency {n + 1}", label)
+    columns += ["Total", "Overall %", "Score Band", "Status", "Flag", "Re-evaluate On"]
     view = view[columns].reset_index(drop=True)
     if view.empty:
         st.info("No candidates match the current filters.")
         return
 
-    styled = view.style.apply(row_style, axis=1)
+    styled = view.style.apply(lambda r: row_style(r, hues), axis=1)
+    config: dict[str, Any] = {
+        "Candidate": st.column_config.TextColumn("Candidate", pinned=True),
+        "Total": st.column_config.NumberColumn("Total /48", format="%.1f"),
+        "Overall %": st.column_config.ProgressColumn("Overall", min_value=0.0, max_value=1.0, format="percent"),
+        "Score Band": st.column_config.TextColumn("Score says", help="Where the score falls: Hire, Maybe or No Hire"),
+        "Status": st.column_config.SelectboxColumn("Status", options=ALL_STATUSES, required=True),
+        "Flag": st.column_config.TextColumn("Needs review", width="large", help="Status and score disagree"),
+        "Re-evaluate On": st.column_config.DateColumn("Re-evaluate on", format="YYYY-MM-DD"),
+    }
+    for label in SECTION_LABELS:
+        config[label] = st.column_config.NumberColumn(f"{label} /16", format="%.1f", help=f"{label} section total")
+        config[f"{label} Notes"] = st.column_config.TextColumn(f"{label} comments", width="medium")
+    for col, (name, label) in item_labels.items():
+        config[col] = st.column_config.NumberColumn(name, format="%.1f", width="medium", help=f"{label}: score for this item (max 4)")
     edited = st.data_editor(
         styled,
         hide_index=True,
         width="stretch",
         height=min(640, 60 + 36 * len(view)),
-        key=f"all_editor_{st.session_state.rev}",
-        disabled=["Candidate", "Country", "Interview", "Role Play", "Presentation", "Total", "Overall %", "Score Band", "Flag",
-                  "Interview Notes", "Role Play Notes", "Presentation Notes"],
-        column_config={
-            "Interview": st.column_config.NumberColumn("Interview /16", format="%.1f"),
-            "Role Play": st.column_config.NumberColumn("Role Play /16", format="%.1f"),
-            "Presentation": st.column_config.NumberColumn("Presentation /16", format="%.1f"),
-            "Total": st.column_config.NumberColumn("Total /48", format="%.1f"),
-            "Overall %": st.column_config.ProgressColumn("Overall", min_value=0.0, max_value=1.0, format="percent"),
-            "Score Band": st.column_config.TextColumn("Score says", help="Where the score falls: Hire, Maybe or No Hire"),
-            "Status": st.column_config.SelectboxColumn("Status", options=ALL_STATUSES, required=True),
-            "Flag": st.column_config.TextColumn("Needs review", width="large", help="Status and score disagree"),
-            "Re-evaluate On": st.column_config.DateColumn("Re-evaluate on", format="YYYY-MM-DD"),
-            "Interview Notes": st.column_config.TextColumn("Interview notes", width="large"),
-            "Role Play Notes": st.column_config.TextColumn("Role Play notes", width="large"),
-            "Presentation Notes": st.column_config.TextColumn("Presentation notes", width="large"),
-        },
+        key=f"all_editor_{st.session_state.rev}_{int(show_items)}",
+        disabled=[c for c in columns if c not in ("Status", "Re-evaluate On")],
+        column_config=config,
     )
     changed = False
     for row in edited.to_dict("records"):
@@ -1006,6 +1031,7 @@ if st.session_state.get("digest") != digest:
     )
     st.session_state.skipped = parsed.skipped_examples
     st.session_state.sheet = parsed.sheet
+    st.session_state.competencies = parsed.competencies
     st.session_state.digest = digest
 
 base: pd.DataFrame = st.session_state.base

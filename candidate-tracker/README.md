@@ -66,8 +66,10 @@ note to the candidate marks the flag as "(note added)". Rows named `Example ...`
 
 ### Notes columns
 
-The workbook has a `Comments/Notes` column after each section's Recommendation. The All Candidates table shows them as
-the last three columns (Interview, Role Play and Presentation notes). The Excel export carries the same three columns
+The workbook has a `Comments/Notes` column after each section's Recommendation. In the All Candidates table each
+section score is followed by its comment, and the three groups are shaded blue (Interview), violet (Role Play) and
+teal (Presentation). Turn on **Show individual scores** to add the four item scores behind each section total, headed
+with the competency names from the workbook. The Excel export carries the same three columns
 at the end. The editable decision-notes column was removed from the dashboard.
 
 ### Archive and restore
