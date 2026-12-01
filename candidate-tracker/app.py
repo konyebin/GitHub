@@ -508,9 +508,12 @@ def tab_all(df: pd.DataFrame) -> None:
     with c3:
         st.write("")
         flagged_only = st.toggle("Needs review only", key="flagged_only")
+    forms = st.session_state.get("layout") == "responses"
     with c4:
         st.write("")
-        show_items = st.toggle("Show individual scores", key="show_items", help="Add the four scores behind each section total.")
+        show_items = False
+        if not forms:
+            show_items = st.toggle("Show individual scores", key="show_items", help="Add the four scores behind each section total.")
     d1, d2 = st.columns([3, 1.4])
     with d1:
         activities = st.multiselect(
@@ -536,15 +539,14 @@ def tab_all(df: pd.DataFrame) -> None:
     columns = ["Candidate"] + (["Country"] if view["Country"].astype(str).str.strip().ne("").any() else [])
     hues: dict[str, str] = {}
     item_labels: dict[str, tuple[str, str]] = {}
-    forms = st.session_state.get("layout") == "responses"
     for label in activities:
         items = [f"{label} C{n}" for n in range(1, 5)] if show_items else []
         group = items + [label]
-        if forms or view[f"{label} Rec"].astype(str).str.strip().ne("").any():
+        if forms:
             group.append(f"{label} Rec")
         if show_comments:
             group.append(f"{label} Notes")
-            if forms or view[f"{label} Standby"].astype(str).str.strip().ne("").any():
+            if forms:
                 group.append(f"{label} Standby")
         columns += group
         for col in group:
