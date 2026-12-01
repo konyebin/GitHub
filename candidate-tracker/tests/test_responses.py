@@ -141,3 +141,27 @@ def test_score_order_does_not_change_totals(tmp_path):
 
     a, b = run((1, 2, 3, 4)), run((4, 2, 1, 3))
     assert (a["Interview"], a["Total"], a["Overall %"]) == (b["Interview"], b["Total"], b["Overall %"]) == (10.0, 30.0, 0.625)
+
+
+def test_header_wording_variants(tmp_path):
+    path = _form(tmp_path, _complete("Ada Lovelace"))
+    wb = openpyxl.load_workbook(path)
+    ws = wb.active
+    for cell in ws[1]:
+        if cell.value == "Choose the candidate interviewed":
+            cell.value = "Choose the candidate interviewed *"
+        elif cell.value == "Choose your Activity (Track)":
+            cell.value = "Choose your Activity (Track)\n(required)"
+    wb.save(path)
+    result = parse_workbook(path)
+    assert result.layout == "responses" and result.df.iloc[0]["Total"] == 36.0
+
+
+def test_unreadable_workbook_error_shows_headings(tmp_path):
+    wb = openpyxl.Workbook()
+    wb.active.title = "Data"
+    wb.active.append(["Person", "Round", "Mark"])
+    path = tmp_path / "x.xlsx"
+    wb.save(path)
+    with pytest.raises(ValueError, match="Person | Round | Mark"):
+        parse_workbook(path)

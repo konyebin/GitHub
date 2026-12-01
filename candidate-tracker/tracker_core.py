@@ -189,20 +189,35 @@ def parse_workbook(source: Any, include_examples: bool = False) -> ParseResult:
         source = io.BytesIO(source)
     wb = openpyxl.load_workbook(source, data_only=True)
     best: ParseResult | None = None
-    first_error: ValueError | None = None
+    problems: list[str] = []
     for ws in wb.worksheets:
+        reasons = []
         for parser in (_parse_sheet, _parse_responses_sheet):
             try:
                 result = parser(ws, include_examples)
             except ValueError as exc:
-                first_error = first_error or exc
+                reasons.append(str(exc).rstrip("."))
                 continue
             if best is None or len(result.df) > len(best.df):
                 best = result
             break
+        else:
+            problems.append(f"sheet '{ws.title}': {'; '.join(reasons)}. {_peek_headers(ws)}")
     if best is None:
-        raise first_error or ValueError("The workbook has no sheets.")
+        raise ValueError(
+            "No usable candidates. Expected a 'Candidate Name' column with Interview / Role Play / Presentation TOTAL "
+            "columns, or an assessor form export with 'Choose the candidate interviewed' and 'Choose your Activity (Track)' "
+            "columns. " + " ".join(problems)
+        )
     return best
+
+
+def _peek_headers(ws) -> str:
+    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 15), values_only=True):
+        cells = [_text(v) for v in row if _text(v)]
+        if len(cells) >= 3:
+            return "First headings found: " + " | ".join(re.sub(r"\s+", " ", c)[:40] for c in cells[:14])
+    return "No heading row found."
 
 
 def _parse_sheet(ws, include_examples: bool) -> ParseResult:
@@ -292,7 +307,6 @@ def _parse_sheet(ws, include_examples: bool) -> ParseResult:
     return ParseResult(df=df, skipped_examples=skipped, sheet=ws.title, competencies=competencies)
 
 
-RESPONSE_CANDIDATE_HEADER = "choose the candidate interviewed"
 _PLAIN_HEADERS = {"id", "start time", "completion time", "email", "name", "last modified time"}
 _ACTIVITY_KEYS = (("roleplay", "Role Play"), ("interview", "Interview"), ("presentation", "Presentation"))
 
@@ -336,12 +350,17 @@ def _rating(value: Any) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _is_candidate_question(header: Any) -> bool:
+    h = _norm(header)
+    return "candidate" in h and ("interviewed" in h or "choose" in h or "select" in h)
+
+
 def _find_response_header(ws) -> int:
     for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
         for cell in row:
-            if _norm(cell.value) == RESPONSE_CANDIDATE_HEADER:
+            if _is_candidate_question(cell.value):
                 return cell.row
-    raise ValueError("Could not find a 'Choose the candidate interviewed' header row.")
+    raise ValueError("no 'Choose the candidate interviewed' column")
 
 
 def _parse_responses_sheet(ws, include_examples: bool) -> ParseResult:
@@ -354,10 +373,12 @@ def _parse_responses_sheet(ws, include_examples: bool) -> ParseResult:
     width = ws.max_column
     headers = [_text(ws.cell(header_row, c).value) for c in range(1, width + 1)]
     normed = [_norm(h) for h in headers]
-    cand_col = normed.index(RESPONSE_CANDIDATE_HEADER)
-    act_col = next((i for i, h in enumerate(normed) if "activity" in h), None)
+    cand_col = next(i for i, h in enumerate(headers) if _is_candidate_question(h))
+    act_col = next((i for i, h in enumerate(normed) if "activity" in h and i != cand_col), None)
     if act_col is None:
-        raise ValueError("Found the candidate column but no 'Choose your Activity (Track)' column.")
+        act_col = next((i for i, h in enumerate(normed) if "track" in h and i != cand_col), None)
+    if act_col is None:
+        raise ValueError("found the candidate column but no 'Choose your Activity (Track)' column")
     time_col = next((i for i, h in enumerate(normed) if "completion time" in h), None)
 
     kinds: dict[int, str] = {}
