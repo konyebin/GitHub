@@ -448,7 +448,7 @@ SECTION_HUE_ALPHA = "2E"
 
 
 def row_style(row: pd.Series, hues: dict[str, str] | None = None) -> list[str]:
-    """Tint the whole row by status; score and comment columns get their section's hue instead."""
+    """Tint the row by status. Score and comment cells keep their section hue and show the status in the letters."""
     hues = hues or {}
     color = UI_COLORS[row["Status"]]
     base = f"background-color: {color}{TINT_ALPHA[row['Status']]}; color: #F2F6FC;"
@@ -456,10 +456,11 @@ def row_style(row: pd.Series, hues: dict[str, str] | None = None) -> list[str]:
     flag_cell = base
     if row.get("Flag"):
         flag_cell = f"background-color: {ALERT_COLOR}33; color: {ALERT_COLOR}; font-weight: 700;"
+    letters = color if row["Status"] != UNASSIGNED else "#F2F6FC"
     styles = []
     for col in row.index:
         if col in hues:
-            styles.append(f"background-color: {hues[col]}{SECTION_HUE_ALPHA}; color: #F2F6FC;")
+            styles.append(f"background-color: {hues[col]}{SECTION_HUE_ALPHA}; color: {letters}; font-weight: 600;")
         elif col == "Status":
             styles.append(status_cell)
         elif col == "Flag":
@@ -485,8 +486,9 @@ def tab_all(df: pd.DataFrame) -> None:
     st.caption(
         "Rows are coloured by status: green is Hire, yellow is Standby, red is No Hire. "
         "'Score says' shows what the percentage alone suggests, and 'Needs review' calls out decisions that disagree with it. "
-        "Change a status or re-evaluation date straight in the table. Each interview score is followed by its comment, "
-        "and the blue, violet and teal shading groups Interview, Role Play and Presentation."
+        "Change a status or re-evaluation date straight in the table. Each interview score is followed by its comment. "
+        "The blue, violet and teal backgrounds group Interview, Role Play and Presentation, and the letters in those cells "
+        "take the candidate's status colour (green Hire, yellow Standby, red No Hire)."
     )
     c1, c2, c3, c4 = st.columns([3, 1, 1, 1.4])
     with c1:
@@ -499,6 +501,15 @@ def tab_all(df: pd.DataFrame) -> None:
     with c4:
         st.write("")
         show_items = st.toggle("Show individual scores", key="show_items", help="Add the four scores behind each section total.")
+    d1, d2 = st.columns([3, 1.4])
+    with d1:
+        activities = st.multiselect(
+            "Show activities", SECTION_LABELS, default=SECTION_LABELS, key="all_activities",
+            help="Pick which interview activities appear as columns. Remove one to focus on the others.",
+        )
+    with d2:
+        st.write("")
+        show_comments = st.toggle("Show comments", value=True, key="show_comments")
     view = apply_filters(df)
     view = view[view["Status"].isin(picked)]
     if flagged_only:
@@ -515,9 +526,9 @@ def tab_all(df: pd.DataFrame) -> None:
     columns = ["Candidate", "Country"]
     hues: dict[str, str] = {}
     item_labels: dict[str, tuple[str, str]] = {}
-    for label in SECTION_LABELS:
+    for label in activities:
         items = [f"{label} C{n}" for n in range(1, 5)] if show_items else []
-        group = items + [label, f"{label} Notes"]
+        group = items + [label] + ([f"{label} Notes"] if show_comments else [])
         columns += group
         for col in group:
             hues[col] = SECTION_HUES[label]
@@ -540,7 +551,7 @@ def tab_all(df: pd.DataFrame) -> None:
         "Flag": st.column_config.TextColumn("Needs review", width="large", help="Status and score disagree"),
         "Re-evaluate On": st.column_config.DateColumn("Re-evaluate on", format="YYYY-MM-DD"),
     }
-    for label in SECTION_LABELS:
+    for label in activities:
         config[label] = st.column_config.NumberColumn(f"{label} /16", format="%.1f", help=f"{label} section total")
         config[f"{label} Notes"] = st.column_config.TextColumn(f"{label} comments", width="medium")
     for col, (name, label) in item_labels.items():
@@ -550,7 +561,7 @@ def tab_all(df: pd.DataFrame) -> None:
         hide_index=True,
         width="stretch",
         height=min(640, 60 + 36 * len(view)),
-        key=f"all_editor_{st.session_state.rev}_{int(show_items)}",
+        key=f"all_editor_{st.session_state.rev}_{hashlib.md5(','.join(columns).encode()).hexdigest()[:8]}",
         disabled=[c for c in columns if c not in ("Status", "Re-evaluate On")],
         column_config=config,
     )
