@@ -69,8 +69,8 @@ note to the candidate marks the flag as "(note added)". Rows named `Example ...`
 The workbook has a `Comments/Notes` column after each section's Recommendation. In the All Candidates table each
 section score is followed by its comment, and the three groups are shaded blue (Interview), violet (Role Play) and
 teal (Presentation). Turn on **Show individual scores** to add the four item scores behind each section total, headed
-with the competency names from the workbook. The letters in those cells take the status colour (green Hire, yellow
-Standby, red No Hire), so the hue and the decision are both visible. **Show activities** limits the table to the
+with the competency names from the workbook. All text is white; each activity cell blends its activity shade with the status colour (green Hire, yellow
+Standby, red No Hire), so the activity and the decision are both visible. **Show activities** limits the table to the
 chosen activities and **Show comments** hides or shows the comment columns. The Excel export carries the same three columns
 at the end. The editable decision-notes column was removed from the dashboard.
 

@@ -445,22 +445,32 @@ TINT_ALPHA = {HIRE: "40", STANDBY: "40", NO_HIRE: "40", UNASSIGNED: "12"}
 
 SECTION_HUES = {"Interview": "#4DA3FF", "Role Play": "#A78BFA", "Presentation": "#22D3EE"}
 SECTION_HUE_ALPHA = "2E"
+SECTION_BLEND_ALPHA = "66"
+
+
+def blend(hue: str, status_color: str) -> str:
+    """Average two #RRGGBB colours so a cell shows both its activity and the candidate's status."""
+    mixed = [(int(hue[i : i + 2], 16) + int(status_color[i : i + 2], 16)) // 2 for i in (1, 3, 5)]
+    return "#" + "".join(f"{v:02X}" for v in mixed)
 
 
 def row_style(row: pd.Series, hues: dict[str, str] | None = None) -> list[str]:
-    """Tint the row by status. Score and comment cells keep their section hue and show the status in the letters."""
+    """White text throughout. The row is tinted by status; activity cells use a blend of their activity hue and the status."""
     hues = hues or {}
-    color = UI_COLORS[row["Status"]]
-    base = f"background-color: {color}{TINT_ALPHA[row['Status']]}; color: #F2F6FC;"
-    status_cell = base + f" color: {color}; font-weight: 700;"
+    status = row["Status"]
+    color = UI_COLORS[status]
+    base = f"background-color: {color}{TINT_ALPHA[status]}; color: #FFFFFF;"
+    status_cell = base + " font-weight: 700;"
     flag_cell = base
     if row.get("Flag"):
-        flag_cell = f"background-color: {ALERT_COLOR}33; color: {ALERT_COLOR}; font-weight: 700;"
-    letters = color if row["Status"] != UNASSIGNED else "#F2F6FC"
+        flag_cell = f"background-color: {ALERT_COLOR}33; color: #FFFFFF; font-weight: 700;"
     styles = []
     for col in row.index:
         if col in hues:
-            styles.append(f"background-color: {hues[col]}{SECTION_HUE_ALPHA}; color: {letters}; font-weight: 600;")
+            if status == UNASSIGNED:
+                styles.append(f"background-color: {hues[col]}{SECTION_HUE_ALPHA}; color: #FFFFFF;")
+            else:
+                styles.append(f"background-color: {blend(hues[col], color)}{SECTION_BLEND_ALPHA}; color: #FFFFFF;")
         elif col == "Status":
             styles.append(status_cell)
         elif col == "Flag":
@@ -487,8 +497,8 @@ def tab_all(df: pd.DataFrame) -> None:
         "Rows are coloured by status: green is Hire, yellow is Standby, red is No Hire. "
         "'Score says' shows what the percentage alone suggests, and 'Needs review' calls out decisions that disagree with it. "
         "Change a status or re-evaluation date straight in the table. Each interview score is followed by its comment. "
-        "The blue, violet and teal backgrounds group Interview, Role Play and Presentation, and the letters in those cells "
-        "take the candidate's status colour (green Hire, yellow Standby, red No Hire)."
+        "Each activity cell blends its own shade (blue Interview, violet Role Play, teal Presentation) with the "
+        "candidate's status (green Hire, yellow Standby, red No Hire), so you can see both at a glance."
     )
     c1, c2, c3, c4 = st.columns([3, 1, 1, 1.4])
     with c1:
