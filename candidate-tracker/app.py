@@ -533,12 +533,19 @@ def tab_all(df: pd.DataFrame) -> None:
             "Status", key=lambda s: s.map({x: i for i, x in enumerate([HIRE, STANDBY, NO_HIRE, UNASSIGNED])})
         )
     competencies = st.session_state.get("competencies", {})
-    columns = ["Candidate", "Country"]
+    columns = ["Candidate"] + (["Country"] if view["Country"].astype(str).str.strip().ne("").any() else [])
     hues: dict[str, str] = {}
     item_labels: dict[str, tuple[str, str]] = {}
+    forms = st.session_state.get("layout") == "responses"
     for label in activities:
         items = [f"{label} C{n}" for n in range(1, 5)] if show_items else []
-        group = items + [label] + ([f"{label} Notes"] if show_comments else [])
+        group = items + [label]
+        if forms or view[f"{label} Rec"].astype(str).str.strip().ne("").any():
+            group.append(f"{label} Rec")
+        if show_comments:
+            group.append(f"{label} Notes")
+            if forms or view[f"{label} Standby"].astype(str).str.strip().ne("").any():
+                group.append(f"{label} Standby")
         columns += group
         for col in group:
             hues[col] = SECTION_HUES[label]
@@ -546,6 +553,8 @@ def tab_all(df: pd.DataFrame) -> None:
         for n, col in enumerate(items):
             item_labels[col] = (names[n] if n < len(names) else f"Competency {n + 1}", label)
     columns += ["Total", "Overall %", "Score Band", "Status", "Flag", "Re-evaluate On"]
+    if forms:
+        columns.append("Entry Check")
     view = view[columns].reset_index(drop=True)
     if view.empty:
         st.info("No candidates match the current filters.")
@@ -564,6 +573,15 @@ def tab_all(df: pd.DataFrame) -> None:
     for label in activities:
         config[label] = st.column_config.NumberColumn(f"{label} /16", format="%.1f", help=f"{label} section total")
         config[f"{label} Notes"] = st.column_config.TextColumn(f"{label} comments", width="medium")
+        config[f"{label} Rec"] = st.column_config.TextColumn(
+            f"{label} recommendation", help="The assessor's hiring recommendation (team fit) for this activity"
+        )
+        config[f"{label} Standby"] = st.column_config.TextColumn(
+            f"{label} standby comments", width="medium", help="Comments the assessor gave when recommending Standby"
+        )
+    config["Entry Check"] = st.column_config.TextColumn(
+        "Entry check", width="medium", help="Missing activity entries, or repeated entries where the latest was used"
+    )
     for col, (name, label) in item_labels.items():
         config[col] = st.column_config.NumberColumn(name, format="%.1f", width="medium", help=f"{label}: score for this item (max 4)")
     edited = st.data_editor(
@@ -593,6 +611,8 @@ def card(row: pd.Series, status: str) -> None:
         badges += f'<span class="pill" style="--c:{CISCO_BLUE}">#{html.escape(row["Employee #"])}</span>'
     if status == UNASSIGNED and row["Suggested"] != "Incomplete":
         badges += f'<span class="pill" style="--c:{UI_COLORS[row["Suggested"]]}">score says {row["Score Band"]}</span>'
+    if row["Entry Check"]:
+        badges += f'<span class="pill" style="--c:{ALERT_COLOR}">{html.escape(row["Entry Check"])}</span>'
     if row["Flag"]:
         badges += f'<span class="pill" style="--c:{ALERT_COLOR}">{html.escape(row["Flag"])}</span>'
     if status == STANDBY and row["Re-evaluate On"]:
@@ -1165,14 +1185,18 @@ if st.session_state.get("digest") != digest:
     st.session_state.skipped = parsed.skipped_examples
     st.session_state.sheet = parsed.sheet
     st.session_state.competencies = parsed.competencies
+    st.session_state.layout = parsed.layout
+    st.session_state.entry_checks = parsed.checks
+    st.session_state.layout_notes = parsed.layout_notes
     st.session_state.digest = digest
 
 base: pd.DataFrame = st.session_state.base
 if base.empty:
     hidden = st.session_state.get("skipped", 0)
     st.warning(
-        "No candidates found on any sheet of this workbook. Candidate names go in the 'Candidate Name' column below the header row, "
-        "on a sheet that also has the Interview, Role Play and Presentation TOTAL columns."
+        "No candidates found on any sheet of this workbook. Either the sheet has a 'Candidate Name' column with the Interview, "
+        "Role Play and Presentation TOTAL columns, or it is an assessor form export with 'Choose the candidate interviewed' and "
+        "'Choose your Activity (Track)' columns."
         + (f" {hidden} row(s) named 'Example' are hidden; switch on 'Include Example rows' in the sidebar to see them." if hidden else "")
     )
     if st.session_state.loaded and st.button("Choose another workbook"):
@@ -1259,8 +1283,36 @@ for col, (label, value, color) in zip(kpi_cols, kpi_data):
 decided = len(df) - int(counts.get(UNASSIGNED, 0))
 st.progress(decided / len(df), text=f"{decided} of {len(df)} candidates decided")
 
+def entry_check_banner() -> None:
+    """Say plainly when candidates lack an entry for an activity or have repeated entries."""
+    if st.session_state.get("layout") != "responses":
+        return
+    checks = st.session_state.get("entry_checks", [])
+    problems = [c for c in checks if c["Issue"] in ("Missing", "Unrecognised activity", "Scores")]
+    repeats = [c for c in checks if c["Issue"] == "Repeated"]
+    if not checks:
+        st.success("Entry check passed: every candidate has exactly one entry for Interview, Role Play and Presentation.")
+        return
+    missing = [c for c in checks if c["Issue"] == "Missing"]
+    parts = []
+    if missing:
+        parts.append(f"{len({c['Candidate'] for c in missing})} candidate(s) are missing an activity entry ({len(missing)} in total)")
+    if repeats:
+        parts.append(f"{len(repeats)} activity entries were submitted more than once (the latest by completion time is used)")
+    other = [c for c in problems if c["Issue"] != "Missing"]
+    if other:
+        parts.append(f"{len(other)} other issue(s) with the entries")
+    box = st.warning if problems else st.info
+    box("Entry check: " + "; ".join(parts) + ". Open the details below.")
+    with st.expander("Entry check details", expanded=bool(missing)):
+        table = pd.DataFrame(checks)[["Candidate", "Activity", "Issue", "Entries", "Detail"]]
+        st.dataframe(table, hide_index=True, width="stretch")
+        st.caption("Candidates missing an activity are marked Incomplete, so their score is not compared with the Hire and Maybe lines.")
+
+
 banner = st.container()
 with banner:
+    entry_check_banner()
     if not flagged_df.empty:
         high = int((flagged_df["Flag Level"] == FLAG_HIGH).sum())
         with st.expander(

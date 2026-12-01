@@ -196,6 +196,7 @@ def test_section_notes_in_export(tmp_path):
     wb = openpyxl.load_workbook(__import__("io").BytesIO(build_workbook(df, [], 0.85, 0.7)))
     ws = wb["All Candidates"]
     headers = [c.value for c in ws[1]]
-    assert headers[-3:] == ["Interview Notes", "Role Play Notes", "Presentation Notes"]
+    wanted = ["Interview Notes", "Role Play Notes", "Presentation Notes"]
+    idx = [headers.index(h) for h in wanted]
     row = next(r for r in ws.iter_rows(min_row=2) if r[0].value == name)
-    assert [c.value for c in row[-3:]] == ["Strong story on resilience", "Handled objections well", "Needs deeper technical depth"]
+    assert [row[i].value for i in idx] == ["Strong story on resilience", "Handled objections well", "Needs deeper technical depth"]

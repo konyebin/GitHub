@@ -14,6 +14,7 @@ import pandas as pd
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.styles.colors import COLOR_INDEX
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.datetime import from_excel
 
 HIRE, STANDBY, NO_HIRE, UNASSIGNED = "Hire", "Standby", "No Hire", "Unassigned"
 STATUSES = [HIRE, STANDBY, NO_HIRE]
@@ -51,8 +52,8 @@ DEFAULT_STANDBY_THRESHOLD = 0.70
 
 PARSED_COLUMNS = (
     ["Candidate", "Country", "Salutation"]
-    + [f"{label}{suffix}" for label in SECTIONS.values() for suffix in ("", " Rec", " Notes", " C1", " C2", " C3", " C4")]
-    + ["Total", "Overall %", "Complete", "Source Status", "Buddy", "Source Notes"]
+    + [f"{label}{suffix}" for label in SECTIONS.values() for suffix in ("", " Rec", " Notes", " Standby", " C1", " C2", " C3", " C4")]
+    + ["Total", "Overall %", "Complete", "Source Status", "Buddy", "Source Notes", "Entry Check"]
 )
 
 
@@ -62,6 +63,9 @@ class ParseResult:
     skipped_examples: int
     sheet: str = ""
     competencies: dict[str, list[str]] = field(default_factory=dict)
+    layout: str = "scores"
+    checks: list[dict[str, Any]] = field(default_factory=list)
+    layout_notes: list[str] = field(default_factory=list)
 
 
 def _num(value: Any) -> float | None:
@@ -175,10 +179,11 @@ def _section_score(item_values: list[float | None], cached_total: float | None) 
 
 
 def parse_workbook(source: Any, include_examples: bool = False) -> ParseResult:
-    """Read candidates from the ASE scores workbook (path, file object or bytes).
+    """Read candidates from an ASE workbook (path, file object or bytes).
 
-    Every sheet is checked; sheets without a 'Candidate Name' header and the score
-    sections are ignored, and the sheet holding the most candidates is used.
+    Two layouts are understood: the scores sheet (one row per candidate with TOTAL columns) and the
+    assessor form export (one row per assessor entry). Every sheet is checked, sheets in neither layout
+    are ignored, and the sheet holding the most candidates is used.
     """
     if isinstance(source, (bytes, bytearray)):
         source = io.BytesIO(source)
@@ -186,13 +191,15 @@ def parse_workbook(source: Any, include_examples: bool = False) -> ParseResult:
     best: ParseResult | None = None
     first_error: ValueError | None = None
     for ws in wb.worksheets:
-        try:
-            result = _parse_sheet(ws, include_examples)
-        except ValueError as exc:
-            first_error = first_error or exc
-            continue
-        if best is None or len(result.df) > len(best.df):
-            best = result
+        for parser in (_parse_sheet, _parse_responses_sheet):
+            try:
+                result = parser(ws, include_examples)
+            except ValueError as exc:
+                first_error = first_error or exc
+                continue
+            if best is None or len(result.df) > len(best.df):
+                best = result
+            break
     if best is None:
         raise first_error or ValueError("The workbook has no sheets.")
     return best
@@ -255,6 +262,7 @@ def _parse_sheet(ws, include_examples: bool) -> ParseResult:
             record[label] = score
             record[f"{label} Rec"] = _text(values[cols["rec"]]) if cols["rec"] < width else ""
             record[f"{label} Notes"] = _text(values[cols["notes"]]) if cols["notes"] is not None else ""
+            record[f"{label} Standby"] = ""
             for n, item in enumerate(items, start=1):
                 record[f"{label} C{n}"] = item
             if score is not None:
@@ -273,6 +281,7 @@ def _parse_sheet(ws, include_examples: bool) -> ParseResult:
         record["Source Status"] = source_status
         record["Buddy"] = _text(values[buddy_col]) if buddy_col is not None else ""
         record["Source Notes"] = _text(values[notes_col]) if notes_col is not None else ""
+        record["Entry Check"] = ""
         rows.append(record)
 
     df = pd.DataFrame(rows, columns=None if rows else PARSED_COLUMNS)
@@ -281,6 +290,218 @@ def _parse_sheet(ws, include_examples: bool) -> ParseResult:
         for label, cols in sections.items()
     }
     return ParseResult(df=df, skipped_examples=skipped, sheet=ws.title, competencies=competencies)
+
+
+RESPONSE_CANDIDATE_HEADER = "choose the candidate interviewed"
+_PLAIN_HEADERS = {"id", "start time", "completion time", "email", "name", "last modified time"}
+_ACTIVITY_KEYS = (("roleplay", "Role Play"), ("interview", "Interview"), ("presentation", "Presentation"))
+
+
+def _norm(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _text(value).lower()).strip()
+
+
+def activity_of(value: Any) -> str | None:
+    """The one activity named in a header or answer, or None when it names none (or several)."""
+    compact = _norm(value).replace(" ", "")
+    hits = {label for key, label in _ACTIVITY_KEYS if key in compact}
+    return hits.pop() if len(hits) == 1 else None
+
+
+def _when(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return from_excel(value)
+        except (ValueError, OverflowError):
+            return None
+    text = _text(value)
+    if not text:
+        return None
+    try:
+        return pd.to_datetime(text).to_pydatetime().replace(tzinfo=None)
+    except (ValueError, TypeError):
+        return None
+
+
+def _rating(value: Any) -> float | None:
+    """A score from a number or from text such as '4 - Exceeds'."""
+    number = _num(value)
+    if number is not None:
+        return number
+    match = re.match(r"^\s*(\d+(?:\.\d+)?)", _text(value))
+    return float(match.group(1)) if match else None
+
+
+def _find_response_header(ws) -> int:
+    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
+        for cell in row:
+            if _norm(cell.value) == RESPONSE_CANDIDATE_HEADER:
+                return cell.row
+    raise ValueError("Could not find a 'Choose the candidate interviewed' header row.")
+
+
+def _parse_responses_sheet(ws, include_examples: bool) -> ParseResult:
+    """Read an assessor form export: one row per entry, with the candidate and activity chosen in each row.
+
+    A candidate must have one entry per activity. When there are several, the one with the latest
+    'Completion time' is used; missing and repeated entries are reported in `checks`.
+    """
+    header_row = _find_response_header(ws)
+    width = ws.max_column
+    headers = [_text(ws.cell(header_row, c).value) for c in range(1, width + 1)]
+    normed = [_norm(h) for h in headers]
+    cand_col = normed.index(RESPONSE_CANDIDATE_HEADER)
+    act_col = next((i for i, h in enumerate(normed) if "activity" in h), None)
+    if act_col is None:
+        raise ValueError("Found the candidate column but no 'Choose your Activity (Track)' column.")
+    time_col = next((i for i, h in enumerate(normed) if "completion time" in h), None)
+
+    kinds: dict[int, str] = {}
+    bound: dict[int, str | None] = {}
+    for i, h in enumerate(normed):
+        if i in (cand_col, act_col, time_col) or not h or h in _PLAIN_HEADERS or h.startswith("points"):
+            continue
+        if re.search(r"stand ?by", h):
+            kinds[i] = "standby"
+        elif "recommend" in h or "hiring decision" in h:
+            kinds[i] = "rec"
+        elif "comment" in h:
+            kinds[i] = "notes"
+        elif "total" in h:
+            kinds[i] = "total"
+        else:
+            kinds[i] = "score"
+        bound[i] = activity_of(headers[i])
+
+    layout_notes = [
+        f"candidate column: '{headers[cand_col]}'",
+        f"activity column: '{headers[act_col]}'",
+        f"completion time column: '{headers[time_col]}'" if time_col is not None else
+        "no 'Completion time' column found, so the last row for a candidate is treated as the latest",
+    ]
+    for kind in ("score", "total", "rec", "notes", "standby"):
+        found = [headers[i] + (f" [{bound[i]}]" if bound[i] else "") for i, k in kinds.items() if k == kind]
+        layout_notes.append(f"{kind} columns ({len(found)}): " + ("; ".join(found) if found else "none"))
+
+    entries: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    display: dict[str, str] = {}
+    checks: list[dict[str, Any]] = []
+    skipped = 0
+    labels = list(SECTIONS.values())
+    for r in range(header_row + 1, ws.max_row + 1):
+        values = [ws.cell(r, c).value for c in range(1, width + 1)]
+        name = re.sub(r"\s+", " ", _text(values[cand_col]))
+        if not name:
+            continue
+        if re.match(r"^example\b", name, re.IGNORECASE) and not include_examples:
+            skipped += 1
+            continue
+        raw_activity = _text(values[act_col])
+        activity = activity_of(raw_activity)
+        if activity is None:
+            checks.append(
+                {"Candidate": name, "Activity": raw_activity or "(blank)", "Entries": 1, "Issue": "Unrecognised activity",
+                 "Detail": f"Row {r}: activity '{raw_activity}' is not Interview, Role Play or Presentation, so it was not used."}
+            )
+            continue
+        key = name.casefold()
+        display.setdefault(key, name)
+
+        def pick(kind: str) -> list[tuple[int, Any]]:
+            return [
+                (i, values[i]) for i, k in kinds.items()
+                if k == kind and bound[i] in (None, activity) and _text(values[i])
+            ]
+
+        items = [(i, v) for i, raw in pick("score") if (v := _rating(raw)) is not None]
+        total = next((v for _, raw in pick("total") if (v := _rating(raw)) is not None), None)
+        rec_raw = next((_text(v) for _, v in pick("rec")), "")
+        rec = normalise_status(rec_raw)
+        entries.setdefault((key, activity), []).append(
+            {
+                "row": r,
+                "when": _when(values[time_col]) if time_col is not None else None,
+                "items": items[:4],
+                "extra_items": max(len(items) - 4, 0),
+                "total": total,
+                "rec": rec if rec != UNASSIGNED else rec_raw,
+                "notes": " | ".join(_text(v) for _, v in pick("notes")),
+                "standby": " | ".join(_text(v) for _, v in pick("standby")),
+            }
+        )
+
+    rows: list[dict[str, Any]] = []
+    competencies: dict[str, list[str]] = {}
+    for key, name in display.items():
+        record: dict[str, Any] = {"Candidate": name, "Country": "", "Salutation": ""}
+        total = 0.0
+        scored = 0
+        issues: list[str] = []
+        for label in labels:
+            found = entries.get((key, label), [])
+            if not found:
+                issues.append(f"Missing {label}")
+                checks.append(
+                    {"Candidate": name, "Activity": label, "Entries": 0, "Issue": "Missing",
+                     "Detail": f"No {label} entry for this candidate."}
+                )
+                chosen: dict[str, Any] = {}
+            else:
+                chosen = max(found, key=lambda e: (e["when"] or datetime.min, e["row"]))
+                if len(found) > 1:
+                    stamp = f"{chosen['when']:%Y-%m-%d %H:%M}" if chosen["when"] else f"row {chosen['row']}"
+                    issues.append(f"{label} x{len(found)} (latest used)")
+                    checks.append(
+                        {"Candidate": name, "Activity": label, "Entries": len(found), "Issue": "Repeated",
+                         "Detail": f"{len(found)} entries; used the latest ({stamp})."}
+                    )
+                got = len(chosen["items"])
+                if chosen["total"] is None and got != 4:
+                    checks.append(
+                        {"Candidate": name, "Activity": label, "Entries": len(found), "Issue": "Scores",
+                         "Detail": f"Found {got} of 4 individual scores in the entry used."}
+                    )
+                if chosen["extra_items"]:
+                    checks.append(
+                        {"Candidate": name, "Activity": label, "Entries": len(found), "Issue": "Scores",
+                         "Detail": f"{chosen['extra_items']} more score column(s) than the 4 expected; only the first 4 were used."}
+                    )
+                if any(v > ITEM_MAX for _, v in chosen["items"]):
+                    checks.append(
+                        {"Candidate": name, "Activity": label, "Entries": len(found), "Issue": "Scores",
+                         "Detail": f"A score is above the expected maximum of {ITEM_MAX}."}
+                    )
+                if label not in competencies and len(chosen["items"]) == 4:
+                    competencies[label] = [re.sub(r"\s+", " ", headers[i]).strip() for i, _ in chosen["items"]]
+            values_only = [v for _, v in chosen.get("items", [])]
+            score = _section_score(values_only, chosen.get("total")) if chosen else None
+            record[label] = score
+            record[f"{label} Rec"] = chosen.get("rec", "")
+            record[f"{label} Notes"] = chosen.get("notes", "")
+            record[f"{label} Standby"] = chosen.get("standby", "")
+            for n in range(1, 5):
+                record[f"{label} C{n}"] = values_only[n - 1] if n <= len(values_only) else None
+            if score is not None:
+                total += score
+                scored += 1
+        record["Total"] = round(total, 2)
+        record["Overall %"] = round(total / TOTAL_MAX, 4)
+        record["Complete"] = scored == len(labels)
+        record["Source Status"] = UNASSIGNED
+        record["Buddy"] = ""
+        record["Source Notes"] = ""
+        record["Entry Check"] = "; ".join(issues)
+        rows.append(record)
+
+    df = pd.DataFrame(rows, columns=None if rows else PARSED_COLUMNS)
+    return ParseResult(
+        df=df, skipped_examples=skipped, sheet=ws.title, competencies=competencies,
+        layout="responses", checks=checks, layout_notes=layout_notes,
+    )
 
 
 def suggest(pct: float, complete: bool, hire_th: float, standby_th: float) -> str:
@@ -427,6 +648,8 @@ def build_workbook(
         "Candidate", "Country", "Interview", "Role Play", "Presentation", "Total /48",
         "Overall %", "Status", "Score Band", "Flag", "Employee #", "Re-evaluate On", "Buddy", "Notes",
         "Interview Notes", "Role Play Notes", "Presentation Notes",
+        "Interview Recommendation", "Role Play Recommendation", "Presentation Recommendation",
+        "Interview Standby Notes", "Role Play Standby Notes", "Presentation Standby Notes", "Entry Check",
     ]
     _header(ws, 1, cols)
     for r, row in enumerate(candidates.to_dict("records"), start=2):
@@ -438,6 +661,8 @@ def build_workbook(
             status, row["Score Band"], row["Flag"], _text(row["Employee #"]), _as_date_text(row["Re-evaluate On"]),
             row["Buddy"], notes,
             row["Interview Notes"], row["Role Play Notes"], row["Presentation Notes"],
+            row["Interview Rec"], row["Role Play Rec"], row["Presentation Rec"],
+            row["Interview Standby"], row["Role Play Standby"], row["Presentation Standby"], row["Entry Check"],
         ]
         for c, value in enumerate(values, start=1):
             cell = ws.cell(r, c, None if (isinstance(value, float) and pd.isna(value)) else value)
@@ -459,8 +684,11 @@ def build_workbook(
     ws.freeze_panes = "B2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{max(ws.max_row, 2)}"
     _autowidth(ws)
-    for c in range(len(cols) - 2, len(cols) + 1):
-        ws.column_dimensions[get_column_letter(c)].width = 48
+    for c, header in enumerate(cols, start=1):
+        if header.endswith("Notes") or header == "Entry Check":
+            ws.column_dimensions[get_column_letter(c)].width = 48
+        elif header.endswith("Recommendation"):
+            ws.column_dimensions[get_column_letter(c)].width = 22
 
     board = wb.create_sheet("By Status")
     names = {s: candidates[candidates["Status"] == s] for s in ALL_STATUSES}

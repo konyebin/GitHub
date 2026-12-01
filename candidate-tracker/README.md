@@ -127,3 +127,13 @@ their scores. Regenerate with `pip install python-docx && python tests/make_resu
 ```bash
 pip install pytest && python -m pytest tests -q
 ```
+
+
+## Assessor form exports
+
+Besides the scores sheet, the dashboard reads an assessor form export (one row per entry). It looks for
+`Choose the candidate interviewed`, `Choose your Activity (Track)` and `Completion time`, then for each activity its
+`<Activity> Comments`, `Hiring recommendation ... - <Activity>`, `If Stand-by Candidate provide Comments` and the four
+competency scores. Every candidate should have one entry per activity: missing entries are reported in a banner and in
+the Entry check column, and when an activity was entered more than once the entry with the latest completion time is used.
+Run `python check_workbook.py <file>` to see which columns were recognised before uploading.
