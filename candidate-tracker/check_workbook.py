@@ -37,9 +37,9 @@ def check_sheet(ws) -> tuple[bool, list[str]]:
             notes.append(f"  {label}: no 'Comments' column within 3 columns right of the total (comments will be empty)")
     for optional in ("country", "salutation", "buddy"):
         if optional not in lowered:
-            notes.append(f"optional column '{optional}' not found")
+            notes.append(f"optional column '{optional}' not present (fine, not needed)")
     if not any(h.startswith("hire") and "standby" in h for h in lowered):
-        notes.append("no 'Hire / Standby / No Hire' column; status will come from cell fill colour only")
+        notes.append("no 'Hire / Standby / No Hire' column (fine, everyone starts Unassigned and you decide in the dashboard)")
     result = core._parse_sheet(ws, include_examples=False)
     df = result.df
     notes.append(f"{len(df)} candidate row(s) read ({result.skipped_examples} 'Example' row(s) skipped)")
