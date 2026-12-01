@@ -132,3 +132,12 @@ def test_not_a_form_or_scores_sheet_still_errors(tmp_path):
     wb.save(path)
     with pytest.raises(ValueError):
         parse_workbook(path)
+
+
+def test_score_order_does_not_change_totals(tmp_path):
+    def run(scores):
+        rows = [(n, a, d(7), scores, "c", "Hire", None) for n, a in [("Ben Ng", "Interview"), ("Ben Ng", "Role Play"), ("Ben Ng", "Presentation")]]
+        return parse_workbook(_form(tmp_path, rows)).df.iloc[0]
+
+    a, b = run((1, 2, 3, 4)), run((4, 2, 1, 3))
+    assert (a["Interview"], a["Total"], a["Overall %"]) == (b["Interview"], b["Total"], b["Overall %"]) == (10.0, 30.0, 0.625)
