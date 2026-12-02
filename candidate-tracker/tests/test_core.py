@@ -125,3 +125,78 @@ def test_template_without_candidates_returns_typed_empty_frame():
     res = parse_workbook(SAMPLES / "FY27Q3_AMER_ASE_Scores_template.xlsx")
     assert res.df.empty
     assert "Candidate" in res.df.columns and "Source Status" in res.df.columns
+
+
+def test_candidates_on_a_later_sheet(tmp_path):
+    wb = openpyxl.load_workbook(SAMPLES / "FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx")
+    data = wb.worksheets[0]
+    data.title = "Scores"
+    first = wb.copy_worksheet(data)
+    first.title = "Template"
+    header = next(c.row for row in first.iter_rows(max_row=40) for c in row if str(c.value).lower() == "candidate name")
+    first.delete_rows(header + 1, first.max_row)
+    summary = wb.create_sheet("Summary")
+    summary["A1"] = "Nothing to see here"
+    wb.move_sheet("Template", offset=-1)
+    wb.move_sheet("Summary", offset=-(len(wb.sheetnames) - 1))
+    path = tmp_path / "multi.xlsx"
+    wb.save(path)
+    assert wb.sheetnames[0] == "Summary" and wb.sheetnames[1] == "Template"
+    res = parse_workbook(path)
+    assert len(res.df) == 20 and res.sheet == "Scores"
+
+
+def test_workbook_with_no_usable_sheet_raises(tmp_path):
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "hello"
+    path = tmp_path / "bad.xlsx"
+    wb.save(path)
+    try:
+        parse_workbook(path)
+    except ValueError as exc:
+        assert "Candidate Name" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def _with_section_notes(tmp_path):
+    wb = openpyxl.load_workbook(SAMPLES / "FY27Q3_AMER_ASE_Scores_TEST_DATA.xlsx")
+    ws = wb.worksheets[0]
+    header = next(c.row for row in ws.iter_rows(max_row=40) for c in row if str(c.value).lower() == "candidate name")
+    comment_cols = [c.column for c in ws[header] if str(c.value).lower().startswith("comments")]
+    name_col = next(c.column for c in ws[header] if str(c.value).lower() == "candidate name")
+    first = next(
+        r for r in range(header + 1, ws.max_row + 1)
+        if ws.cell(r, name_col).value and not str(ws.cell(r, name_col).value).lower().startswith("example")
+    )
+    ws.cell(first, comment_cols[0], "Strong story on resilience")
+    ws.cell(first, comment_cols[1], "Handled objections well")
+    ws.cell(first, comment_cols[2], "Needs deeper technical depth")
+    path = tmp_path / "notes.xlsx"
+    wb.save(path)
+    return path, ws.cell(first, name_col).value
+
+
+def test_section_notes_are_parsed(tmp_path):
+    path, name = _with_section_notes(tmp_path)
+    df = parse_workbook(path).df
+    row = df[df["Candidate"] == name].iloc[0]
+    assert row["Interview Notes"] == "Strong story on resilience"
+    assert row["Role Play Notes"] == "Handled objections well"
+    assert row["Presentation Notes"] == "Needs deeper technical depth"
+
+
+def test_section_notes_in_export(tmp_path):
+    path, name = _with_section_notes(tmp_path)
+    df = parse_workbook(path).df
+    df["Status"] = UNASSIGNED
+    df["Employee #"] = ""
+    df["Re-evaluate On"] = None
+    df["Decision Notes"] = ""
+    wb = openpyxl.load_workbook(__import__("io").BytesIO(build_workbook(df, [], 0.85, 0.7)))
+    ws = wb["All Candidates"]
+    headers = [c.value for c in ws[1]]
+    wanted = ["Interview Notes", "Role Play Notes", "Presentation Notes"]
+    idx = [headers.index(h) for h in wanted]
+    row = next(r for r in ws.iter_rows(min_row=2) if r[0].value == name)
+    assert [row[i].value for i in idx] == ["Strong story on resilience", "Handled objections well", "Needs deeper technical depth"]
