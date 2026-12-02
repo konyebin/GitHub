@@ -678,7 +678,9 @@ def tab_all(df: pd.DataFrame) -> None:
     }
     for label in activities:
         config[label] = st.column_config.NumberColumn(f"{label} /16", format="%.1f", help=f"{label} section total")
-        config[f"{label} Notes"] = st.column_config.TextColumn(f"{label} comments", width="medium")
+        config[f"{label} Notes"] = st.column_config.TextColumn(
+            f"{label} comments", width="large", help="Shows the first line. Full text is under 'Read the comments' below the table."
+        )
         config[f"{label} Rec"] = st.column_config.TextColumn(
             f"{label} recommendation", help="The assessor's hiring recommendation (team fit) for this activity"
         )
@@ -707,6 +709,32 @@ def tab_all(df: pd.DataFrame) -> None:
     if changed:
         persist()
         st.rerun()
+    comment_reader(df, list(view["Candidate"]))
+
+
+def comment_reader(df: pd.DataFrame, names: list[str]) -> None:
+    """Full, untruncated comments for one candidate, since table cells only show the first line."""
+    if not names:
+        return
+    st.markdown("#### Read the comments")
+    name = st.selectbox("Candidate", names, key="detail_candidate", label_visibility="collapsed")
+    row = df[df["Candidate"] == name].iloc[0]
+    for col, label in zip(st.columns(len(SECTION_LABELS)), SECTION_LABELS):
+        score = row[label]
+        rec = str(row.get(f"{label} Rec", "") or "").strip()
+        rec_color = UI_COLORS.get(rec, UI_COLORS[UNASSIGNED])
+        comment = str(row.get(f"{label} Notes", "") or "").strip()
+        standby = str(row.get(f"{label} Standby", "") or "").strip()
+        head = f"{label} &middot; " + (f"{score:.1f}/16" if pd.notna(score) else "no score")
+        pill = f'<span class="pill" style="--c:{rec_color}">{html.escape(rec)}</span>' if rec else ""
+        body = html.escape(comment) if comment else "<i>No comment entered.</i>"
+        extra = f'<div style="margin-top:.6rem"><b>Standby comments</b><br>{html.escape(standby)}</div>' if standby else ""
+        with col.container(border=True):
+            st.markdown(
+                f'<div style="--c:{SECTION_HUES[label]}"><div class="card-name">{head} {pill}</div>'
+                f'<div style="margin-top:.5rem;white-space:pre-wrap">{body}</div>{extra}</div>',
+                unsafe_allow_html=True,
+            )
 
 
 def card(row: pd.Series, status: str) -> None:
