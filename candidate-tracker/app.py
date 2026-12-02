@@ -1,4 +1,4 @@
-"""ASE Candidate Tracker: a local Streamlit UI for the FY27Q3 AMER ASE scores workbook.
+"""CSAP Candidate Tracker: a Streamlit UI for the FY27Q3 AMER ASE assessment workbooks.
 
 Run with:  streamlit run app.py
 """
@@ -36,9 +36,12 @@ from tracker_core import (
     add_signals,
     build_workbook,
     activity_of,
+    batch_date_from_name,
+    combine_batches,
     distinct_values,
     duplicate_numbers,
     guess_columns_from_data,
+    parse_date_text,
     parse_workbook,
     row_headers,
     scores_sheet_from_df,
@@ -53,11 +56,15 @@ STORE_DIR = Path(STORE_ENV) if STORE_ENV else APP_DIR
 STORE_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = STORE_DIR / "tracker_state.json"
 SAVED_WORKBOOK = STORE_DIR / "saved_workbook.xlsx"
+LIBRARY_DIR = (
+    Path(os.environ.get("TRACKER_DATA_DIR") or STORE_DIR / "workbooks") if PERSIST_WORKBOOK else STORE_DIR / "batches"
+)
+BATCH_DATES_FILE = STORE_DIR / "batch_dates.json"
 MAPPINGS_FILE = STORE_DIR / "column_mappings.json"
 SCORES_TEMPLATE = APP_DIR / "samples" / "FY27Q3_AMER_ASE_Scores_template.xlsx"
 SECTION_LABELS = list(SECTIONS.values())
 
-st.set_page_config(page_title="ASE Candidate Tracker", layout="wide", page_icon=":bar_chart:")
+st.set_page_config(page_title="CSAP Candidate Tracker", layout="wide", page_icon=":bar_chart:")
 
 CSS = f"""
 <style>
@@ -149,7 +156,7 @@ def state_payload() -> dict[str, Any]:
         "data_dir": st.session_state.get("data_dir", ""),
         "hire_th": st.session_state.get("hire_th", DEFAULT_HIRE_THRESHOLD),
         "standby_th": st.session_state.get("standby_th", DEFAULT_STANDBY_THRESHOLD),
-        "workbook": st.session_state.get("saved_info"),
+        "workbook": st.session_state.get("lib_info"),
     }
 
 
@@ -195,21 +202,16 @@ def persist(reason: str = "") -> None:
     tmp.write_text(json.dumps(state_payload(), indent=2))
     os.replace(tmp, STATE_FILE)
     if PERSIST_WORKBOOK:
-        info = st.session_state.get("saved_info")
         try:
-            raw = SAVED_WORKBOOK.read_bytes() if info and SAVED_WORKBOOK.exists() else None
             history.write_snapshot(
-                STORE_DIR, state_payload(), info, raw,
+                STORE_DIR, state_payload(), st.session_state.get("lib_info"), None,
                 by=current_user() or st.session_state.get("reviewer", ""), reason=reason,
             )
         except OSError:
             pass
 
 
-ARCHIVE_FORMAT = "ase-tracker-archive/1"
-
-
-def autosave_tracked_copy(workbook_bytes: bytes, output_path: Path, include_examples: bool) -> None:
+def autosave_tracked_copy(build: Any, output_path: Path, include_examples: bool) -> None:
     """Keep an up-to-date colour-coded copy next to the state so no re-upload or manual save is needed."""
     signature = hashlib.sha1(
         json.dumps(
@@ -217,7 +219,7 @@ def autosave_tracked_copy(workbook_bytes: bytes, output_path: Path, include_exam
                 st.session_state.decisions,
                 st.session_state.hire_th,
                 st.session_state.standby_th,
-                (st.session_state.get("saved_info") or {}).get("sha1"),
+                (st.session_state.get("lib_info") or {}).get("sha1"),
                 include_examples,
                 output_path.name,
             ],
@@ -230,7 +232,7 @@ def autosave_tracked_copy(workbook_bytes: bytes, output_path: Path, include_exam
         current = marker.read_text().strip() if marker.exists() else ""
         if current != signature or not output_path.exists():
             tmp = output_path.with_suffix(".tmp")
-            tmp.write_bytes(workbook_bytes)
+            tmp.write_bytes(build())
             os.replace(tmp, output_path)
             marker.write_text(signature)
             st.session_state.autosaved = f"updated {now_text()}"
@@ -240,16 +242,20 @@ def autosave_tracked_copy(workbook_bytes: bytes, output_path: Path, include_exam
         pass
 
 
-def build_archive(tracked_xlsx: bytes, tracked_name: str, source_raw: bytes, source_name: str) -> bytes:
-    """Bundle the colour-coded report, the tracker state and the source workbook into one zip."""
+ARCHIVE_FORMAT = "csap-tracker-archive/2"
+LEGACY_ARCHIVE_FORMAT = "ase-tracker-archive/1"
+
+
+def build_archive(tracked_xlsx: bytes, tracked_name: str, sources: list[tuple[str, bytes]]) -> bytes:
+    """Bundle the colour-coded report, the tracker state and every source workbook into one zip."""
     state = state_payload()
     state.pop("data_dir", None)
     state.pop("workbook", None)
     manifest = {
         "format": ARCHIVE_FORMAT,
         "created": now_text(),
-        "source_workbook": source_name,
-        "source_sha1": hashlib.sha1(source_raw).hexdigest(),
+        "source_workbooks": [name for name, _ in sources],
+        "batch_dates": batch_overrides(),
         "tracked_report": tracked_name,
         "candidates_with_decisions": len(state["decisions"]),
     }
@@ -257,27 +263,34 @@ def build_archive(tracked_xlsx: bytes, tracked_name: str, source_raw: bytes, sou
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("manifest.json", json.dumps(manifest, indent=2))
         archive.writestr("tracker_state.json", json.dumps(state, indent=2))
-        archive.writestr(f"source/{source_name}", source_raw)
+        for name, data in sources:
+            archive.writestr(f"source/{name}", data)
         archive.writestr(tracked_name, tracked_xlsx)
     return buffer.getvalue()
 
 
 def read_archive(data: bytes) -> dict[str, Any]:
-    """Return state, source workbook bytes/name and manifest from an archive, or raise ValueError."""
+    """Return state, source workbooks and manifest from an archive, or raise ValueError."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             names = archive.namelist()
             if "manifest.json" not in names or "tracker_state.json" not in names:
                 raise ValueError("This zip is not a tracker archive (manifest.json or tracker_state.json is missing).")
             manifest = json.loads(archive.read("manifest.json"))
-            if manifest.get("format") != ARCHIVE_FORMAT:
-                raise ValueError("This archive was made by an incompatible version of the tracker.")
             state = json.loads(archive.read("tracker_state.json"))
-            source_name = manifest["source_workbook"]
-            source_entry = f"source/{source_name}"
-            if source_entry not in names:
-                raise ValueError("The archive does not contain its source workbook.")
-            return {"manifest": manifest, "state": state, "source": archive.read(source_entry), "source_name": source_name}
+            if manifest.get("format") == LEGACY_ARCHIVE_FORMAT:
+                source_names = [manifest["source_workbook"]]
+            elif manifest.get("format") == ARCHIVE_FORMAT:
+                source_names = manifest["source_workbooks"]
+            else:
+                raise ValueError("This archive was made by an incompatible version of the tracker.")
+            sources = []
+            for name in source_names:
+                if f"source/{name}" not in names:
+                    raise ValueError(f"The archive does not contain its source workbook {name}.")
+                sources.append((name, archive.read(f"source/{name}")))
+            manifest["source_workbooks"] = source_names
+            return {"manifest": manifest, "state": state, "sources": sources}
     except (zipfile.BadZipFile, json.JSONDecodeError, KeyError) as exc:
         raise ValueError(f"Could not read that archive: {exc}") from exc
 
@@ -290,15 +303,84 @@ def restore_archive(archive: dict[str, Any], zip_sha: str) -> None:
     st.session_state.reviewer = state.get("reviewer", st.session_state.get("reviewer", ""))
     st.session_state.hire_th = state.get("hire_th", DEFAULT_HIRE_THRESHOLD)
     st.session_state.standby_th = state.get("standby_th", DEFAULT_STANDBY_THRESHOLD)
-    st.session_state.loaded = {"name": archive["source_name"], "bytes": archive["source"], "origin": "archive"}
-    st.session_state.digest = None
+    for name, data in archive["sources"]:
+        add_to_library(name, data)
+    for name, iso in archive["manifest"].get("batch_dates", {}).items():
+        set_batch_override(name, iso)
     st.session_state.rev += 1
     st.session_state.restored_sha = zip_sha
     st.session_state.saved_msg = f"Restored the archive made {archive['manifest']['created']}."
-    if PERSIST_WORKBOOK:
-        save_workbook(archive["source"], archive["source_name"])
+    persist()
+
+
+# --------------------------------------------------------------- library ---
+
+def library_files() -> list[Path]:
+    """Workbooks that make up the dashboard: every .xlsx in the library folder, except the app's own outputs."""
+    if not LIBRARY_DIR.is_dir():
+        return []
+    skip = ("_tracked.xlsx", "_scores_sheet.xlsx")
+    found = [
+        f for f in LIBRARY_DIR.glob("*.xlsx")
+        if f.is_file() and not f.name.startswith(("~$", ".")) and not f.name.endswith(skip)
+    ]
+    return sorted(found, key=lambda f: f.name.lower())
+
+
+def add_to_library(name: str, raw: bytes) -> tuple[Path, bool]:
+    """Save a workbook into the library unless an identical file is already there."""
+    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    sha = hashlib.sha1(raw).hexdigest()
+    for existing in library_files():
+        try:
+            if hashlib.sha1(existing.read_bytes()).hexdigest() == sha:
+                return existing, False
+        except OSError:
+            continue
+    target = unique_path(LIBRARY_DIR, name)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, target)
+    return target, True
+
+
+def batch_overrides() -> dict[str, str]:
+    try:
+        return json.loads(BATCH_DATES_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def set_batch_override(name: str, iso: str | None) -> None:
+    overrides = batch_overrides()
+    if iso is None:
+        overrides.pop(name, None)
     else:
-        persist()
+        overrides[name] = iso
+    BATCH_DATES_FILE.write_text(json.dumps(overrides, indent=2))
+
+
+def batch_date_of(name: str) -> date | None:
+    overrides = batch_overrides()
+    if name in overrides:
+        return date.fromisoformat(overrides[name]) if overrides[name] else None
+    return batch_date_from_name(name)
+
+
+def library_signature(include_examples: bool) -> str:
+    parts = [str(include_examples), json.dumps(batch_overrides(), sort_keys=True)]
+    try:
+        parts.append(MAPPINGS_FILE.read_text())
+    except OSError:
+        pass
+    for f in library_files():
+        info = f.stat()
+        parts.append(f"{f.name}:{info.st_size}:{info.st_mtime_ns}")
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()
+
+
+def batch_label(day: date | None) -> str:
+    return f"{day:%b} {day.day}, {day:%Y}" if day else "No date"
 
 
 def init_state() -> None:
@@ -317,15 +399,12 @@ def init_state() -> None:
     st.session_state.data_dir = (
         os.environ.get("TRACKER_DATA_DIR") or saved.get("data_dir") or str(DEFAULT_DATA_DIR)
     )
-    st.session_state.loaded = None
-    st.session_state.saved_info = None
-    if PERSIST_WORKBOOK and saved.get("workbook") and SAVED_WORKBOOK.exists():
-        info = saved["workbook"]
+    legacy = saved.get("workbook") or {}
+    if SAVED_WORKBOOK.exists() and legacy.get("name") and not library_files():
         try:
-            st.session_state.loaded = {"name": info["name"], "bytes": SAVED_WORKBOOK.read_bytes(), "origin": "saved"}
-            st.session_state.saved_info = info
-        except (OSError, KeyError):
-            st.session_state.loaded = None
+            add_to_library(legacy["name"], SAVED_WORKBOOK.read_bytes())
+        except OSError:
+            pass
     st.session_state.hire_th = saved.get("hire_th", DEFAULT_HIRE_THRESHOLD)
     st.session_state.standby_th = saved.get("standby_th", DEFAULT_STANDBY_THRESHOLD)
     st.session_state.rev = 0
@@ -376,7 +455,7 @@ def cached_values(raw: bytes, sheet: str, row: int, col: int) -> list[tuple[str,
     return distinct_values(raw, sheet, row, col)
 
 
-def column_mapper(raw: bytes) -> None:
+def column_mapper(raw: bytes, prefix: str = "") -> None:
     """Let the user point at the candidate, activity and completion time columns when detection fails."""
     st.markdown("#### Choose the columns yourself")
     st.caption(
@@ -389,9 +468,9 @@ def column_mapper(raw: bytes) -> None:
     except Exception as exc:
         st.error(f"The file could not be opened as an Excel workbook: {exc}")
         return
-    sheet = st.selectbox("Sheet", [o["title"] for o in overview], key="map_sheet")
+    sheet = st.selectbox("Sheet", [o["title"] for o in overview], key=f"{prefix}map_sheet")
     guess_row = next(o["header_row"] for o in overview if o["title"] == sheet)
-    header_row = int(st.number_input("Heading row", min_value=1, value=guess_row, step=1, key=f"map_row_{sheet}"))
+    header_row = int(st.number_input("Heading row", min_value=1, value=guess_row, step=1, key=f"{prefix}map_row_{sheet}"))
     headers = cached_headers(raw, sheet, header_row)
     if not any(headers):
         st.warning("That row is empty. Try a different heading row.")
@@ -399,7 +478,7 @@ def column_mapper(raw: bytes) -> None:
     guess = guess_columns_from_data(raw, sheet, header_row, headers)
     letters = [openpyxl_letter(i) for i in range(len(headers))]
     label = lambda i: "(none)" if i < 0 else f"{letters[i]}: {headers[i][:70] or '(blank)'}"
-    base_key = f"map_{sheet}_{header_row}"
+    base_key = f"{prefix}map_{sheet}_{header_row}"
     cand = st.selectbox("Candidate column", list(range(len(headers))), index=max(guess["candidate"], 0), format_func=label, key=f"{base_key}_cand")
     act_options = list(range(len(headers)))
     act = st.selectbox(
@@ -421,12 +500,11 @@ def column_mapper(raw: bytes) -> None:
             f"'{value}' ({count} entries)", choices, index=choices.index(auto) if auto else 0, key=f"{base_key}_{act}_{value}",
         )
         value_map[value] = None if picked == "Ignore" else picked
-    if st.button("Read the workbook with these columns", type="primary"):
+    if st.button("Read the workbook with these columns", type="primary", key=f"{prefix}map_go"):
         store_mapping(
             raw,
             {"sheet": sheet, "header_row": header_row, "candidate": cand, "activity": act, "time": when, "values": value_map},
         )
-        st.session_state.digest = None
         st.rerun()
 
 
@@ -436,29 +514,8 @@ def openpyxl_letter(index: int) -> str:
     return get_column_letter(index + 1)
 
 
-def forget_saved_workbook() -> None:
-    SAVED_WORKBOOK.unlink(missing_ok=True)
-    st.session_state.saved_info = None
-    st.session_state.loaded = None
-    st.session_state.digest = None
-    persist()
-
-
-def save_workbook(raw: bytes, name: str, persist_now: bool = True) -> None:
-    tmp = SAVED_WORKBOOK.with_suffix(".tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, SAVED_WORKBOOK)
-    st.session_state.saved_info = {
-        "name": name,
-        "sha1": hashlib.sha1(raw).hexdigest(),
-        "saved_at": now_text(),
-    }
-    if persist_now:
-        persist()
-
-
 def restore_version(snapshot_id: str) -> None:
-    """Button callback: put decisions, score bands and workbook back to an earlier version."""
+    """Button callback: put decisions and score bands back to an earlier version (workbooks stay as they are)."""
     snap = history.load_snapshot(STORE_DIR, snapshot_id)
     if not snap:
         st.session_state.history_msg = "That version could not be read."
@@ -467,14 +524,6 @@ def restore_version(snapshot_id: str) -> None:
     st.session_state.decisions = state.get("decisions", {})
     st.session_state.hire_th = state.get("hire_th", DEFAULT_HIRE_THRESHOLD)
     st.session_state.standby_th = state.get("standby_th", DEFAULT_STANDBY_THRESHOLD)
-    wb = snap.get("workbook")
-    current = st.session_state.get("saved_info") or {}
-    if wb and wb.get("sha1") != current.get("sha1"):
-        data = history.workbook_for(STORE_DIR, wb["sha1"])
-        if data:
-            save_workbook(data, wb["name"], persist_now=False)
-            st.session_state.loaded = {"name": wb["name"], "bytes": data, "origin": "saved"}
-            st.session_state.digest = None
     st.session_state.audit.append(
         {
             "when": now_text(),
@@ -592,6 +641,8 @@ def apply_filters(df: pd.DataFrame) -> pd.DataFrame:
             out["Candidate"].str.lower().str.contains(query, regex=False)
             | out["Country"].str.lower().str.contains(query, regex=False)
             | out["Employee #"].str.lower().str.contains(query, regex=False)
+            | out["Batch"].astype(str).str.lower().str.contains(query, regex=False)
+            | out["Source File"].astype(str).str.lower().str.contains(query, regex=False)
         ]
     return out
 
@@ -608,7 +659,7 @@ def tab_all(df: pd.DataFrame) -> None:
     with c1:
         picked = st.multiselect("Show statuses", ALL_STATUSES, default=ALL_STATUSES, key="all_filter")
     with c2:
-        sort = st.selectbox("Sort by", ["Score (high to low)", "Name (A-Z)", "Status"], key="all_sort")
+        sort = st.selectbox("Sort by", ["Score (high to low)", "Name (A-Z)", "Status", "Batch (newest first)"], key="all_sort")
     with c3:
         st.write("")
         flagged_only = st.toggle("Needs review only", key="flagged_only")
@@ -635,12 +686,15 @@ def tab_all(df: pd.DataFrame) -> None:
         view = view.sort_values("Overall %", ascending=False)
     elif sort.startswith("Name"):
         view = view.sort_values("Candidate")
+    elif sort.startswith("Batch"):
+        view = view.sort_values(["Batch", "Overall %"], ascending=[False, False])
     else:
         view = view.sort_values(
             "Status", key=lambda s: s.map({x: i for i, x in enumerate([HIRE, STANDBY, NO_HIRE, UNASSIGNED])})
         )
     competencies = st.session_state.get("competencies", {})
-    columns = ["Candidate"] + (["Country"] if view["Country"].astype(str).str.strip().ne("").any() else [])
+    has_batches = view["Batch"].astype(str).str.strip().ne("").any()
+    columns = ["Candidate"] + (["Batch"] if has_batches else []) + (["Country"] if view["Country"].astype(str).str.strip().ne("").any() else [])
     hues: dict[str, str] = {}
     item_labels: dict[str, tuple[str, str]] = {}
     for label in activities:
@@ -669,6 +723,7 @@ def tab_all(df: pd.DataFrame) -> None:
     styled = view.style.apply(lambda r: row_style(r, hues), axis=1)
     config: dict[str, Any] = {
         "Candidate": st.column_config.TextColumn("Candidate", pinned=True),
+        "Batch": st.column_config.TextColumn("Batch", help="Date from the start of the workbook's file name"),
         "Total": st.column_config.NumberColumn("Total /48", format="%.1f"),
         "Overall %": st.column_config.ProgressColumn("Overall", min_value=0.0, max_value=1.0, format="percent"),
         "Score Band": st.column_config.TextColumn("Score says", help="Where the score falls: Hire, Maybe or No Hire"),
@@ -751,7 +806,7 @@ def card(row: pd.Series, status: str) -> None:
         badges += f'<span class="pill" style="--c:{ALERT_COLOR}">{html.escape(row["Flag"])}</span>'
     if status == STANDBY and row["Re-evaluate On"]:
         badges += f'<span class="pill" style="--c:{UI_COLORS[STANDBY]}">re-eval {row["Re-evaluate On"]:%b %d}</span>'
-    meta = html.escape(row["Country"]) if row["Country"] else "&nbsp;"
+    meta = html.escape(" · ".join(x for x in (row["Country"], row["Batch"]) if x)) or "&nbsp;"
     slug = status.lower().replace(" ", "")
     with st.container(border=True, key=f"card_{slug}_{'flagged' if row['Flag'] else 'ok'}_{row['Candidate']}"):
         st.markdown(
@@ -1029,7 +1084,11 @@ def access_section() -> None:
 
 # ---------------------------------------------------------------- files ---
 
-PROTECTED_FILES = {"tracker_state.json", "saved_workbook.xlsx", "access_log.jsonl"}
+PROTECTED_FILES = {"tracker_state.json", "saved_workbook.xlsx", "access_log.jsonl", "batch_dates.json", "column_mappings.json"}
+try:
+    LIBRARY_REL = str(LIBRARY_DIR.resolve().relative_to(STORE_DIR.resolve()))
+except ValueError:
+    LIBRARY_REL = ""
 
 
 def _visible(path: Path) -> bool:
@@ -1061,11 +1120,12 @@ def unique_path(folder: Path, name: str) -> Path:
     return target
 
 
-def open_stored_workbook(path_text: str) -> None:
+def add_stored_workbook(path_text: str) -> None:
     path = Path(path_text)
-    st.session_state.loaded = {"name": path.name, "bytes": path.read_bytes(), "origin": str(path)}
-    st.session_state.digest = None
-    st.session_state.files_msg = f"Opened {path.name}. If it differs from the saved dashboard you will be asked above whether to save it."
+    _, added = add_to_library(path.name, path.read_bytes())
+    st.session_state.files_msg = (
+        f"Added {path.name} to the dashboard." if added else f"{path.name} is already on the dashboard."
+    )
 
 
 def delete_stored_file(path_text: str) -> None:
@@ -1077,11 +1137,12 @@ def delete_stored_file(path_text: str) -> None:
 def tab_files() -> None:
     root = STORE_DIR.resolve()
     st.caption(
-        f"Everything the app keeps on the server lives under `{root}`. Pick a folder, download or open a file, "
-        "or save new files into it."
+        f"Everything the app keeps on the server lives under `{root}`. Workbooks saved in `{LIBRARY_DIR}` "
+        "appear on the dashboard automatically (refresh the page after adding files by other means). "
+        "Pick a folder, download a file, or save new files into it."
     )
     folders = storage_folders(root)
-    default = "workbooks" if "workbooks" in folders else ""
+    default = LIBRARY_REL if LIBRARY_REL in folders else ""
     if st.session_state.get("files_rel") not in folders:
         st.session_state.files_rel = default
     rel = st.selectbox("Folder", folders, key="files_rel", format_func=lambda f: f"{root}/{f}".rstrip("/") or str(root))
@@ -1111,9 +1172,12 @@ def tab_files() -> None:
         chosen = folder / pick
         a, b, c = st.columns([1, 1, 1])
         a.download_button("Download", chosen.read_bytes(), file_name=chosen.name, width="stretch", key=f"dl_{rel}_{pick}")
-        if chosen.suffix.lower() == ".xlsx":
-            b.button("Open as dashboard", on_click=open_stored_workbook, args=(str(chosen),), width="stretch")
-        deletable = rel.split("/")[0] == "workbooks" or (rel == "" and chosen.name.endswith("_tracked.xlsx"))
+        in_library = LIBRARY_REL != "" and rel == LIBRARY_REL
+        if chosen.suffix.lower() == ".xlsx" and not in_library:
+            b.button("Add to dashboard", on_click=add_stored_workbook, args=(str(chosen),), width="stretch")
+        elif in_library and chosen.suffix.lower() == ".xlsx":
+            b.caption("On the dashboard")
+        deletable = (LIBRARY_REL != "" and rel.split("/")[0] == LIBRARY_REL) or (rel == "" and chosen.name.endswith("_tracked.xlsx"))
         if deletable and chosen.name not in PROTECTED_FILES:
             with c:
                 confirm = st.checkbox("Confirm delete", key=f"del_ok_{rel}_{pick}")
@@ -1155,6 +1219,100 @@ def review_table(frame: pd.DataFrame) -> None:
     )
 
 
+# --------------------------------------------------------------- batches ---
+
+def tab_batches(infos: list[dict[str, Any]]) -> None:
+    st.caption(
+        f"Every workbook in `{LIBRARY_DIR}` is on the dashboard, and each candidate carries the batch date taken from the start "
+        "of their file name (December 10, 12_10, Dec 10th, 2026-12-10 and similar). Fix a date here if it was read wrongly. "
+        "Add more batches by uploading from the sidebar or by saving the file into that folder."
+    )
+    if not infos:
+        st.info("No workbooks yet.")
+        return
+    table = pd.DataFrame(
+        [
+            {
+                "File": i["file"],
+                "Batch date": i["date"].isoformat() if i["date"] else "",
+                "Candidates": i["candidates"],
+                "Type": {"responses": "Assessor form export", "scores": "Scores sheet"}.get(i["layout"], ""),
+                "Status": "OK" if not i["error"] else i["error"][:140],
+                "Modified": i["modified"],
+            }
+            for i in infos
+        ]
+    )
+    edited = st.data_editor(
+        table,
+        hide_index=True,
+        width="stretch",
+        disabled=[c for c in table.columns if c != "Batch date"],
+        column_config={
+            "Batch date": st.column_config.TextColumn(
+                "Batch date", help="Type a date in any format: December 10, 12/10, 12_10, 2026-12-10. Leave empty for no date."
+            )
+        },
+        key=f"batch_editor_{st.session_state.get('batch_rev', 0)}",
+    )
+    for old, new, name in zip(table["Batch date"], edited["Batch date"], table["File"]):
+        new = (new or "").strip()
+        if new == old:
+            continue
+        if not new:
+            set_batch_override(name, "")
+        else:
+            parsed_day = parse_date_text(new)
+            if parsed_day is None:
+                st.error(f"Could not read '{new}' as a date for {name}. Try a form like 12/10 or December 10.")
+                continue
+            set_batch_override(name, parsed_day.isoformat())
+        st.session_state.batch_rev = st.session_state.get("batch_rev", 0) + 1
+        st.rerun()
+    mappings = load_mappings()
+    for info in infos:
+        raw = None
+        if info["error"]:
+            with st.expander(f"Fix {info['file']}: {info['error'][:120]}"):
+                raw = (LIBRARY_DIR / info["file"]).read_bytes()
+                column_mapper(raw, prefix=f"fix_{info['file']}_")
+        elif info["sha1"] in mappings:
+            st.caption(f"{info['file']}: using the columns you chose.")
+            if st.button("Clear my column choices", key=f"clear_{info['file']}"):
+                mappings.pop(info["sha1"], None)
+                MAPPINGS_FILE.write_text(json.dumps(mappings, indent=2))
+                st.rerun()
+
+
+def load_library(include_examples: bool) -> tuple[Any, list[dict[str, Any]]]:
+    parts, infos = [], []
+    for path in library_files():
+        raw = path.read_bytes()
+        sha = hashlib.sha1(raw).hexdigest()
+        mapping = load_mappings().get(sha)
+        info = {
+            "file": path.name, "date": batch_date_of(path.name), "sha1": sha, "candidates": 0, "layout": "", "error": "",
+            "modified": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+        }
+        try:
+            result = parse_cached(raw, include_examples, json.dumps(mapping, sort_keys=True) if mapping else "")
+            if result.df.empty:
+                info["error"] = "No candidates found in this workbook."
+            else:
+                parts.append({"name": path.name, "date": info["date"], "result": result})
+                info["candidates"] = len(result.df)
+                info["layout"] = result.layout
+        except Exception as exc:
+            info["error"] = str(exc)
+        infos.append(info)
+    return combine_batches(parts), infos
+
+
+@st.cache_data(show_spinner=False)
+def parse_cached(raw: bytes, include_examples: bool, mapping_json: str):
+    return parse_workbook(raw, include_examples=include_examples, mapping=json.loads(mapping_json) if mapping_json else None)
+
+
 # ----------------------------------------------------------------- main ---
 
 def list_workbooks(folder: str) -> list[Path]:
@@ -1165,13 +1323,12 @@ def list_workbooks(folder: str) -> list[Path]:
     return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
 
-def load_from_disk(path: Path) -> None:
+def add_from_disk(path: Path) -> None:
     try:
-        st.session_state.loaded = {"name": path.name, "bytes": path.read_bytes(), "origin": str(path)}
+        add_to_library(path.name, path.read_bytes())
     except OSError as exc:
         st.error(f"Could not open {path.name}: {exc}")
         return
-    st.session_state.digest = None
     st.rerun()
 
 
@@ -1181,7 +1338,7 @@ def save_data_dir() -> None:
 
 
 def folder_picker() -> None:
-    st.markdown("#### Open a workbook from your folder")
+    st.markdown("#### Add a workbook from your folder")
     c1, c2 = st.columns([5, 1])
     c1.text_input(
         "Folder", value=st.session_state.data_dir, key="data_dir_widget", on_change=save_data_dir,
@@ -1203,22 +1360,26 @@ def folder_picker() -> None:
     st.caption(f"{len(files)} workbook(s) found, newest first.")
     for f in files[:40]:
         info = f.stat()
-        likely = "ase" in f.name.lower() and "score" in f.name.lower()
         with st.container(border=True):
             a, b, c = st.columns([6, 3, 1.4], vertical_alignment="center")
-            a.markdown(f"**{html.escape(f.name)}**" + ("  \n:blue[matches ASE scores]" if likely else ""))
+            a.markdown(f"**{html.escape(f.name)}**")
             b.caption(f"{datetime.fromtimestamp(info.st_mtime):%b %d, %Y %H:%M} &middot; {info.st_size / 1024:.0f} KB")
-            if c.button("Open", key=f"open_{f.name}", type="primary" if likely else "secondary", width="stretch"):
-                load_from_disk(f)
+            if c.button("Add", key=f"open_{f.name}", type="primary", width="stretch"):
+                add_from_disk(f)
 
 
 init_state()
 
 with st.sidebar:
-    st.markdown("### Workbook")
-    upload = st.file_uploader(
-        "Upload the ASE scores workbook, or a tracker archive (.zip) to restore", type=["xlsx", "zip"], label_visibility="collapsed"
+    st.markdown("### Workbooks")
+    uploads = st.file_uploader(
+        "Upload assessment workbooks (.xlsx), or a tracker archive (.zip) to restore",
+        type=["xlsx", "zip"],
+        accept_multiple_files=True,
+        key=f"upload_{st.session_state.get('upload_rev', 0)}",
+        label_visibility="collapsed",
     )
+    batch_box = st.container()
     include_examples = st.toggle("Include 'Example' rows", value=False)
     st.text_input("Reviewer name", key="reviewer", on_change=persist, help="Stamped on every change in the audit log.")
     st.markdown("### Score bands")
@@ -1233,19 +1394,16 @@ with st.sidebar:
     )
 
 st.markdown(
-    '<div class="hero"><h1>ASE Candidate <span>Tracker</span></h1>'
+    '<div class="hero"><h1>CSAP Candidate <span>Tracker</span></h1>'
     "<p>FY27Q3 AMER &middot; Hire, standby and no-hire decisions with employee numbers</p></div>",
     unsafe_allow_html=True,
 )
 
-save_prompt = st.container()
-
-if upload is not None and upload.name.lower().endswith(".zip"):
-    zip_bytes = upload.getvalue()
+zip_uploads = [u for u in uploads if u.name.lower().endswith(".zip")]
+if zip_uploads:
+    zip_bytes = zip_uploads[0].getvalue()
     zip_sha = hashlib.sha1(zip_bytes).hexdigest()
-    if st.session_state.get("restored_sha") == zip_sha:
-        upload = None
-    else:
+    if st.session_state.get("restored_sha") != zip_sha:
         try:
             archive = read_archive(zip_bytes)
         except ValueError as exc:
@@ -1254,108 +1412,107 @@ if upload is not None and upload.name.lower().endswith(".zip"):
         info = archive["manifest"]
         with st.container(border=True):
             st.warning(
-                f"Restore the archive made {info['created']}? It contains **{html.escape(info['source_workbook'])}** and "
+                f"Restore the archive made {info['created']}? It contains **{html.escape(', '.join(info['source_workbooks']))}** and "
                 f"decisions for {info['candidates_with_decisions']} candidate(s). This replaces the current decisions, "
-                "employee numbers, notes and audit log."
+                "employee numbers, notes and audit log, and adds its workbooks to the dashboard."
             )
             yes, no, _ = st.columns([2, 2, 5])
             yes.button("Restore archive", type="primary", width="stretch", on_click=restore_archive, args=(archive, zip_sha))
             no.caption("Remove the file from the uploader to cancel.")
         st.stop()
 
-fresh_source = False
-if upload is not None:
-    raw, workbook_name = upload.getvalue(), upload.name
-    st.session_state.loaded = None
-    fresh_source = True
-elif st.session_state.loaded:
-    raw, workbook_name = st.session_state.loaded["bytes"], st.session_state.loaded["name"]
-    fresh_source = st.session_state.loaded.get("origin") != "saved"
-else:
-    folder_picker()
-    st.caption("Or upload a workbook from the sidebar.")
+new_files = [u for u in uploads if u.name.lower().endswith(".xlsx")]
+if new_files:
+    messages = []
+    for item in new_files:
+        path, added = add_to_library(item.name, item.getvalue())
+        day = batch_date_of(path.name)
+        messages.append(
+            f"Added {path.name} as batch {batch_label(day)}." if added else f"{item.name} was already on the dashboard."
+        )
+    st.session_state.saved_msg = " ".join(messages)
+    st.session_state.upload_rev = st.session_state.get("upload_rev", 0) + 1
+    st.rerun()
+
+signature = library_signature(include_examples)
+if st.session_state.get("lib_sig") != signature:
+    combined, infos = load_library(include_examples)
+    st.session_state.lib = {"parsed": combined, "infos": infos}
+    st.session_state.lib_sig = signature
+    st.session_state.lib_info = {
+        "name": f"{len(infos)} workbook(s)",
+        "sha1": hashlib.sha1(("|".join(i["sha1"] for i in infos) + json.dumps(batch_overrides(), sort_keys=True)).encode()).hexdigest(),
+    }
+parsed = st.session_state.lib["parsed"]
+infos = st.session_state.lib["infos"]
+
+if not infos:
+    if st.session_state.get("saved_msg"):
+        st.success(st.session_state.saved_msg)
+    st.info(
+        "No workbooks yet. Upload one or more assessment workbooks from the sidebar"
+        + (f", or save them into `{LIBRARY_DIR}` on the server." if PERSIST_WORKBOOK else ".")
+        + " Start the file name with its date, such as 'December 10 - ...' or '12_10 - ...', to track it as a batch."
+    )
+    if not PERSIST_WORKBOOK:
+        folder_picker()
     st.stop()
 
-active_mapping = mapping_for(raw)
-if PERSIST_WORKBOOK and fresh_source and is_readable(raw, json.dumps(active_mapping) if active_mapping else ""):
-    saved_info = st.session_state.get("saved_info")
-    upload_sha = hashlib.sha1(raw).hexdigest()
-    if saved_info is None or not SAVED_WORKBOOK.exists():
-        if st.session_state.get("declined_sha") != upload_sha:
-            save_workbook(raw, workbook_name)
-            st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard. It will load automatically next time."
-    elif saved_info.get("sha1") != upload_sha and st.session_state.get("declined_sha") != upload_sha:
-        with save_prompt:
-            with st.container(border=True):
-                st.warning(
-                    f"**{html.escape(workbook_name)}** is different from the saved dashboard "
-                    f"(**{html.escape(saved_info['name'])}**, saved {saved_info['saved_at']}). "
-                    "Save this one instead? Your decisions and employee numbers are kept either way."
-                )
-                yes, no, _ = st.columns([2, 2, 5])
-                if yes.button("Save as the dashboard", type="primary", width="stretch"):
-                    save_workbook(raw, workbook_name)
-                    st.session_state.saved_msg = f"Saved {workbook_name} as the dashboard."
-                    st.rerun()
-                if no.button("Just view it", width="stretch", help="Keep the saved dashboard. This file is only used until you reload."):
-                    st.session_state.declined_sha = upload_sha
-                    st.rerun()
+if parsed.df.empty:
+    st.error("None of the workbooks could be read.")
+    for info in infos:
+        st.caption(f"{info['file']}: {info['error']}")
+    first_bad = next(i for i in infos if i["error"])
+    with st.expander(f"Choose the columns for {first_bad['file']}", expanded=True):
+        column_mapper((LIBRARY_DIR / first_bad["file"]).read_bytes(), prefix=f"first_{first_bad['file']}_")
+    st.stop()
 
-digest = hashlib.sha1(raw).hexdigest() + str(include_examples) + json.dumps(active_mapping or {}, sort_keys=True)
-if st.session_state.get("digest") != digest:
-    try:
-        parsed = parse_workbook(raw, include_examples=include_examples, mapping=active_mapping)
-    except Exception as exc:  # surface parse problems to the user
-        st.error(f"Could not read that workbook: {exc}")
-        column_mapper(raw)
-        if PERSIST_WORKBOOK and upload is None and st.session_state.get("saved_info"):
-            st.caption("This is the saved dashboard workbook. You can forget it and upload a different one.")
-            if st.button("Forget the saved workbook"):
-                forget_saved_workbook()
-                st.rerun()
-        st.stop()
-    st.session_state.base = parsed.df
-    st.session_state.source_status = (
-        dict(zip(parsed.df["Candidate"], parsed.df["Source Status"])) if not parsed.df.empty else {}
+st.session_state.base = parsed.df
+st.session_state.source_status = dict(zip(parsed.df["Candidate"], parsed.df["Source Status"]))
+st.session_state.skipped = parsed.skipped_examples
+st.session_state.competencies = parsed.competencies
+st.session_state.layout = parsed.layout
+
+ok_infos = sorted((i for i in infos if not i["error"]), key=lambda i: (i["date"] or date.max, i["file"].lower()))
+batch_options = [i["file"] for i in ok_infos]
+batch_names = {i["file"]: f"{batch_label(i['date'])} · {i['file'][:38]}" for i in ok_infos}
+known = st.session_state.get("batch_known", [])
+chosen_files = [f for f in st.session_state.get("batch_sel", []) if f in batch_options]
+chosen_files += [f for f in batch_options if f not in known]
+st.session_state.batch_known = batch_options
+st.session_state.batch_sel = chosen_files
+with batch_box:
+    st.multiselect(
+        "Batches shown", batch_options, key="batch_sel", format_func=batch_names.get,
+        help="Choose which uploaded batches appear on every tab.",
     )
-    st.session_state.skipped = parsed.skipped_examples
-    st.session_state.sheet = parsed.sheet
-    st.session_state.competencies = parsed.competencies
-    st.session_state.layout = parsed.layout
-    st.session_state.entry_checks = parsed.checks
-    st.session_state.layout_notes = parsed.layout_notes
-    st.session_state.digest = digest
+selected = st.session_state.batch_sel
+st.session_state.layout = (
+    "responses" if any(i["layout"] == "responses" and i["file"] in selected for i in ok_infos) else "scores"
+)
+if len(infos) != len(ok_infos):
+    st.warning(f"{len(infos) - len(ok_infos)} workbook(s) could not be read. Open the Batches tab to fix them.")
+if st.session_state.get("saved_msg") and new_files == []:
+    st.success(st.session_state.pop("saved_msg"))
 
-base: pd.DataFrame = st.session_state.base
+base_all: pd.DataFrame = parsed.df
+base = base_all[base_all["Source File"].isin(selected)]
 if base.empty:
-    hidden = st.session_state.get("skipped", 0)
-    st.warning(
-        "No candidates found on any sheet of this workbook. Either the sheet has a 'Candidate Name' column with the Interview, "
-        "Role Play and Presentation TOTAL columns, or it is an assessor form export with 'Choose the candidate interviewed' and "
-        "'Choose your Activity (Track)' columns."
-        + (f" {hidden} row(s) named 'Example' are hidden; switch on 'Include Example rows' in the sidebar to see them." if hidden else "")
-    )
-    if st.session_state.loaded and st.button("Choose another workbook"):
-        st.session_state.loaded = None
-        st.session_state.digest = None
-        st.rerun()
-    column_mapper(raw)
+    st.info("No batch is selected. Choose at least one under 'Batches shown' in the sidebar.")
     st.stop()
 
 df = merged_frame(base)
-suffix = "_tracked"
-stem = Path(workbook_name).stem
-stem = stem[: -len(suffix)] if stem.endswith(suffix) else stem
-output_path = STORE_DIR / f"{stem}{suffix}.xlsx"
+stem = "CSAP_Candidate_Tracker"
+output_path = STORE_DIR / f"{stem}_tracked.xlsx"
+entry_checks = [c for c in parsed.checks if c["Source File"] in selected]
+st.session_state.entry_checks = entry_checks
 
 with st.sidebar:
     st.markdown("### Actions")
-    if st.session_state.loaded:
-        st.caption(f"Open: {workbook_name}" + (f" (sheet: {st.session_state.sheet})" if st.session_state.get("sheet") else ""))
-        if st.button("Choose another workbook", width="stretch"):
-            st.session_state.loaded = None
-            st.session_state.digest = None
-            st.rerun()
+    st.caption(
+        f"{len(ok_infos)} workbook(s) loaded from {LIBRARY_DIR if PERSIST_WORKBOOK else 'the app folder'}; "
+        f"showing {len(selected)}."
+    )
     unassigned_ready = df[(df["Status"] == UNASSIGNED) & df["Suggested"].isin([HIRE, STANDBY, NO_HIRE])]
     if st.button(f"Apply suggestions to {len(unassigned_ready)} unassigned", disabled=unassigned_ready.empty, width="stretch"):
         for name, suggestion in zip(unassigned_ready["Candidate"], unassigned_ready["Suggested"]):
@@ -1364,19 +1521,23 @@ with st.sidebar:
         st.rerun()
     workbook_bytes = build_workbook(df, st.session_state.audit, st.session_state.hire_th, st.session_state.standby_th)
     if PERSIST_WORKBOOK:
-        autosave_tracked_copy(workbook_bytes, output_path, include_examples)
+        autosave_tracked_copy(
+            lambda: build_workbook(
+                merged_frame(base_all), st.session_state.audit, st.session_state.hire_th, st.session_state.standby_th
+            ),
+            output_path,
+            include_examples,
+        )
     if st.button("Save to Excel", type="primary", width="stretch"):
         output_path.write_bytes(workbook_bytes)
         output_path.with_suffix(".json").write_text(json.dumps(state_payload(), indent=2))
-        st.session_state.saved_msg = f"Saved {output_path.name} to {STORE_DIR} at {now_text()}"
-    if st.session_state.get("saved_msg"):
-        st.success(st.session_state.saved_msg)
+        st.success(f"Saved {output_path.name} to {STORE_DIR} at {now_text()}")
     if PERSIST_WORKBOOK and st.session_state.get("autosaved"):
-        st.caption(f"Updated copy kept on the server automatically: {output_path.name} ({st.session_state.autosaved}).")
+        st.caption(f"Updated copy of every batch kept on the server automatically: {output_path.name} ({st.session_state.autosaved}).")
     st.download_button(
-        "Download .xlsx",
+        "Download .xlsx (batches shown)",
         workbook_bytes,
-        file_name=output_path.name,
+        file_name=f"{stem}_{datetime.now():%Y%m%d}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         width="stretch",
     )
@@ -1389,30 +1550,17 @@ with st.sidebar:
             width="stretch",
             help="The latest entry for each candidate and activity, laid out like the FY27Q3 ASE Scores workbook.",
         )
-    if active_mapping:
-        st.caption("Using the columns you chose for this workbook.")
-        if st.button("Clear my column choices", width="stretch"):
-            store_mapping(raw, None)
-            st.session_state.digest = None
-            st.rerun()
     st.download_button(
         "Download archive (.zip)",
-        build_archive(workbook_bytes, output_path.name, raw, workbook_name),
+        build_archive(workbook_bytes, output_path.name, [(f.name, f.read_bytes()) for f in library_files()]),
         file_name=f"{stem}_archive_{datetime.now():%Y%m%d_%H%M}.zip",
         mime="application/zip",
         width="stretch",
-        help="The colour-coded Excel report, the decisions and audit log (JSON) and the source workbook, together. "
+        help="The colour-coded Excel report, the decisions and audit log (JSON) and every source workbook, together. "
         "Upload the zip later to restore everything.",
     )
     if st.session_state.skipped and not include_examples:
         st.caption(f"{st.session_state.skipped} example row(s) hidden.")
-    if PERSIST_WORKBOOK and st.session_state.get("saved_info"):
-        info = st.session_state.saved_info
-        st.caption(f"Saved dashboard: {info['name']} ({info['saved_at']}). It loads automatically on every visit.")
-        if st.button("Forget the saved workbook", width="stretch"):
-            forget_saved_workbook()
-            st.session_state.declined_sha = hashlib.sha1(raw).hexdigest() if upload is not None else None
-            st.rerun()
     with st.expander("Reset all decisions"):
         st.caption("Clears your changes (statuses go back to what the workbook says), employee numbers, notes and the audit log.")
         if st.button("Reset everything", width="stretch"):
@@ -1457,7 +1605,7 @@ def entry_check_banner() -> None:
     box = st.warning if problems else st.info
     box("Entry check: " + "; ".join(parts) + ". Open the details below.")
     with st.expander("Entry check details", expanded=bool(missing)):
-        table = pd.DataFrame(checks)[["Candidate", "Activity", "Issue", "Entries", "Detail"]]
+        table = pd.DataFrame(checks)[["Candidate", "Batch", "Activity", "Issue", "Entries", "Detail"]]
         st.dataframe(table, hide_index=True, width="stretch")
         st.caption("Candidates missing an activity are marked Incomplete, so their score is not compared with the Hire and Maybe lines.")
 
@@ -1477,11 +1625,11 @@ with banner:
             )
             review_table(flagged_df)
 
-st.text_input("Search by name, country or employee number", key="search", placeholder="Start typing...")
+st.text_input("Search by name, country, batch date or employee number", key="search", placeholder="Start typing...")
 
-tab_names = ["All Candidates", "Board", "Employee Numbers", "Insights & Log"] + (["Files"] if PERSIST_WORKBOOK else [])
+tab_names = ["All Candidates", "Board", "Employee Numbers", "Insights & Log", "Batches"] + (["Files"] if PERSIST_WORKBOOK else [])
 all_tabs = st.tabs(tab_names)
-t1, t2, t3, t4 = all_tabs[:4]
+t1, t2, t3, t4, t5 = all_tabs[:5]
 with t1:
     tab_all(df)
 with t2:
@@ -1490,6 +1638,8 @@ with t3:
     tab_employee_numbers(df)
 with t4:
     tab_insights(df)
+with t5:
+    tab_batches(infos)
 if PERSIST_WORKBOOK:
-    with all_tabs[4]:
+    with all_tabs[5]:
         tab_files()

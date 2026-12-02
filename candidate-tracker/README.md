@@ -1,4 +1,4 @@
-# ASE Candidate Tracker
+# CSAP Candidate Tracker
 
 A local, dark-theme (Cisco blue) Streamlit app for tracking hire / standby / no-hire decisions from the
 `FY27Q3_AMER_ASE_Scores - 1sheet.xlsx` workbook, assigning employee numbers to hires, and saving everything
@@ -142,3 +142,17 @@ If the headings are not recognised, the dashboard shows a column picker (sheet, 
 completion time columns, and what each activity answer means). The choice is remembered for that workbook. For any form
 export, the sidebar button **Download as ASE scores sheet** writes the latest entry per candidate and activity into the
 FY27Q3 ASE scores layout (scores in the four competency columns per activity, totals as formulas).
+
+## Batches and the shared folder
+
+Every workbook in the library folder is loaded on the dashboard at startup, so the data is there on every refresh and for every
+person who opens the URL. On OpenShift the library is `/data/workbooks` on the persistent volume (`TRACKER_DATA_DIR`); locally it is
+`candidate-tracker/batches`. Uploading from the sidebar saves the file there, and so does saving a file into that folder from
+the Files tab or with `oc cp` / `oc rsync`.
+
+The start of each file name is read as the batch date: `December 10 - ...`, `Dec 10th`, `12_10 - ...`, `12-10-2026`,
+`2026-12-10`, `anonymized_10_7 - ...`. Only the part before the first ` - ` is searched, so `Day(1-18)` is never taken as a date.
+Without a year, the current year is used (or the previous one if that would be more than two months ahead). Each candidate row
+has a `Batch` column, the sidebar's **Batches shown** limits every tab to the batches you pick, and the **Batches** tab lists the
+workbooks and lets you correct a date by typing it in any format (`12/10`, `December 10`). If a candidate name appears in
+several batches, the earliest keeps the plain name and the others get their batch date added, so each batch keeps its own decisions.

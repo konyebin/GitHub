@@ -1,7 +1,7 @@
 schemaVersion: 2.2.0
 metadata:
   name: candidate-tracker
-  displayName: ASE Candidate Tracker
+  displayName: CSAP Candidate Tracker
   description: Streamlit dashboard for tracking hire, standby and no-hire decisions from the ASE scores workbook
   language: python
   projectType: python

@@ -690,6 +690,118 @@ def scores_sheet_from_df(df: pd.DataFrame, template: Any = None) -> bytes:
     return out.getvalue()
 
 
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_MONTH_WORD = r"(?<![a-z])(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])"
+_DATE_PATTERNS = (
+    ("ymd", re.compile(r"(?<!\d)(\d{4})[-_/.](\d{1,2})[-_/.](\d{1,2})(?!\d)")),
+    ("mname_d", re.compile(_MONTH_WORD + r"\.?[\s_\-]*(\d{1,2})(?:st|nd|rd|th)?(?!\d)(?:[,\s_\-]+(\d{4})(?!\d))?", re.IGNORECASE)),
+    ("d_mname", re.compile(r"(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s_\-]*" + _MONTH_WORD + r"(?:[,\s_\-]+(\d{4})(?!\d))?", re.IGNORECASE)),
+    ("md", re.compile(r"(?<!\d)(\d{1,2})[-_/.](\d{1,2})(?:[-_/.](\d{2,4}))?(?!\d)")),
+)
+
+
+def _month_number(word: str) -> int:
+    return _MONTHS[word.lower()[:3]]
+
+
+def _resolve_year(month: int, day: int, year: int | None, today: date) -> date | None:
+    try:
+        if year is not None:
+            return date(year + 2000 if year < 100 else year, month, day)
+        guess = date(today.year, month, day)
+    except ValueError:
+        return None
+    return guess.replace(year=guess.year - 1) if (guess - today).days > 60 else guess
+
+
+def parse_date_text(text: str, today: date | None = None) -> date | None:
+    """Find the first date in text: 'December 10', 'Dec 10th', '12_10', '12/10', '12-10-2026', '2026-12-10', '10 Dec'."""
+    today = today or date.today()
+    best: tuple[int, date] | None = None
+    for kind, pattern in _DATE_PATTERNS:
+        for match in pattern.finditer(text):
+            groups = match.groups()
+            if kind == "ymd":
+                found = _resolve_year(int(groups[1]), int(groups[2]), int(groups[0]), today)
+            elif kind == "mname_d":
+                found = _resolve_year(_month_number(groups[0]), int(groups[1]), int(groups[2]) if groups[2] else None, today)
+            elif kind == "d_mname":
+                found = _resolve_year(_month_number(groups[1]), int(groups[0]), int(groups[2]) if groups[2] else None, today)
+            else:
+                month, day = int(groups[0]), int(groups[1])
+                if month > 12 and day <= 12:
+                    month, day = day, month
+                found = _resolve_year(month, day, int(groups[2]) if groups[2] else None, today)
+            if found and (best is None or match.start() < best[0]):
+                best = (match.start(), found)
+            if found:
+                break
+    return best[1] if best else None
+
+
+def batch_date_from_name(filename: str, today: date | None = None) -> date | None:
+    """The batch date at the front of a file name, e.g. 'December 10 - ASE...', '12_10 ...', 'anonymized_10_7 - ASE...'.
+
+    Only the part before the first ' - ' is searched, so later numbers such as 'Day(1-18)' are not mistaken for a date.
+    """
+    stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", filename.strip())
+    head = re.split(r"\s+[-\u2013\u2014]\s+", stem, maxsplit=1)[0]
+    return parse_date_text(head, today)
+
+
+def combine_batches(parts: list[dict[str, Any]]) -> ParseResult:
+    """Merge candidates from several workbooks, each tagged with its batch date and source file.
+
+    ``parts`` items: {"name": file name, "date": date or None, "result": ParseResult}. A candidate name that
+    appears in more than one batch keeps its plain name in the earliest batch; later ones get the batch date added.
+    """
+    ordered = sorted(parts, key=lambda p: (p["date"] or date.max, p["name"].lower()))
+    frames, checks, notes = [], [], []
+    seen: dict[str, int] = {}
+    competencies: dict[str, list[str]] = {}
+    skipped = 0
+    layouts = set()
+    for part in ordered:
+        result: ParseResult = part["result"]
+        batch = part["date"].isoformat() if part["date"] else ""
+        frame = result.df.copy()
+        renamed: dict[str, str] = {}
+        names = []
+        for name in frame["Candidate"]:
+            key = name.casefold()
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] > 1:
+                new = f"{name} ({batch or part['name']})"
+                renamed[name] = new
+                name = new
+            names.append(name)
+        frame["Candidate"] = names
+        frame["Batch"] = batch
+        frame["Source File"] = part["name"]
+        frames.append(frame)
+        for item in result.checks:
+            item = dict(item)
+            item["Candidate"] = renamed.get(item["Candidate"], item["Candidate"])
+            item["Batch"] = batch
+            item["Source File"] = part["name"]
+            checks.append(item)
+        for label, names_ in result.competencies.items():
+            competencies.setdefault(label, names_)
+        notes += [f"{part['name']}: {line}" for line in result.layout_notes]
+        skipped += result.skipped_examples
+        layouts.add(result.layout)
+    columns = PARSED_COLUMNS + ["Batch", "Source File"]
+    nonempty = [f for f in frames if not f.empty]
+    df = pd.concat(nonempty, ignore_index=True) if nonempty else pd.DataFrame(columns=columns)
+    return ParseResult(
+        df=df, skipped_examples=skipped, sheet=", ".join(p["name"] for p in ordered), competencies=competencies,
+        layout="responses" if "responses" in layouts else "scores", checks=checks, layout_notes=notes,
+    )
+
+
 def suggest(pct: float, complete: bool, hire_th: float, standby_th: float) -> str:
     if not complete:
         return "Incomplete"
@@ -836,6 +948,7 @@ def build_workbook(
         "Interview Notes", "Role Play Notes", "Presentation Notes",
         "Interview Recommendation", "Role Play Recommendation", "Presentation Recommendation",
         "Interview Standby Notes", "Role Play Standby Notes", "Presentation Standby Notes", "Entry Check",
+        "Batch",
     ]
     _header(ws, 1, cols)
     for r, row in enumerate(candidates.to_dict("records"), start=2):
@@ -849,6 +962,7 @@ def build_workbook(
             row["Interview Notes"], row["Role Play Notes"], row["Presentation Notes"],
             row["Interview Rec"], row["Role Play Rec"], row["Presentation Rec"],
             row["Interview Standby"], row["Role Play Standby"], row["Presentation Standby"], row["Entry Check"],
+            row.get("Batch", ""),
         ]
         for c, value in enumerate(values, start=1):
             cell = ws.cell(r, c, None if (isinstance(value, float) and pd.isna(value)) else value)

@@ -1,4 +1,4 @@
-"""Check whether workbooks are compatible with the ASE Candidate Tracker.
+"""Check whether workbooks are compatible with the CSAP Candidate Tracker.
 
 Usage: python check_workbook.py "file1.xlsx" "file2.xlsx"
 
