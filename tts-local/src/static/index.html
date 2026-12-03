@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Text to Voice</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="card">
+    <header>
+      <h1>Text to Voice</h1>
+      <p class="subtitle">Runs entirely on your machine.</p>
+    </header>
+
+    <label for="text" class="visually-hidden">Text to speak</label>
+    <textarea id="text" placeholder="Type or paste something to hear it spoken..." autofocus></textarea>
+
+    <div class="row">
+      <span id="counter" class="counter">0 / 0</span>
+      <div class="actions">
+        <button id="clear" type="button" class="secondary">Clear</button>
+        <button id="speak" type="button" class="primary">Speak</button>
+      </div>
+    </div>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <section id="result" class="result" hidden>
+      <audio id="player" controls></audio>
+      <a id="download" class="download" download="speech.wav">Download WAV</a>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
